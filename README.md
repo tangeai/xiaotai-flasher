@@ -93,7 +93,7 @@ sudo /opt/xiaotai-flasher/deploy-prod.sh update
 
 首次启用或从旧静态站点升级，按下文「配置 Nginx」加载新版路由片段，将 `/web-flasher/api/firmware-sync` 转发至 `127.0.0.1:9100/api/firmware-sync`。用 `curl -fsS https://xiaotai.chat/web-flasher/api/firmware-sync` 验证公网响应，首次启动时为 `{"state":"idle"}`。使用旧版部署脚本时，首次升级请先在源码目录运行 `git pull --ff-only` 和 `sudo bash scripts/install.sh`。
 
-服务复用发布锁，多个页面的并发点击共用一个任务。网页触发的后台同步会把进展与错误追加到 `/var/log/xiaotai-firmware-sync.log`。运行 `sudo tail -n 50 -F /var/log/xiaotai-firmware-sync.log` 可实时查看。服务启动问题还可用 `systemctl status xiaotai-firmware-sync` 排查。使用独立静态托管时，需自行提供同源同步接口。外部目录由其维护者发布。
+服务复用发布锁，多个页面的并发点击共用一个任务。网页触发的后台同步会把进展与错误追加到 `/opt/xiaotai-flasher/logs/firmware-sync.log`。运行 `sudo tail -n 50 -F /opt/xiaotai-flasher/logs/firmware-sync.log` 可实时查看。自定义 `DEPLOY_ROOT` 时，日志位于该目录的 `logs/firmware-sync.log`。服务启动问题还可用 `systemctl status xiaotai-firmware-sync` 排查。使用独立静态托管时，需自行提供同源同步接口。外部目录由其维护者发布。
 
 ### 手动上传新固件
 

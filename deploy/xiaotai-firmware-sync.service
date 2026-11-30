@@ -8,7 +8,7 @@ WorkingDirectory=/opt/xiaotai-flasher/xiaotai-flasher
 Environment=CATALOG_DIR=/opt/xiaotai-flasher/board-catalog
 Environment=DEPLOY_LOCK=/opt/xiaotai-flasher/deploy.lock
 ExecStart=/usr/bin/env node scripts/firmware-sync-server.mjs
-StandardOutput=append:/var/log/xiaotai-firmware-sync.log
+StandardOutput=append:/opt/xiaotai-flasher/logs/firmware-sync.log
 StandardError=inherit
 Restart=on-failure
 NoNewPrivileges=yes

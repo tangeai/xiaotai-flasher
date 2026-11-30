@@ -10,6 +10,7 @@ if ! id xiaotai-sync >/dev/null 2>&1; then
   useradd --system --no-create-home xiaotai-sync
 fi
 install -d -m 0755 -o xiaotai-sync "$root/board-catalog" "$root/board-catalog/firmware"
+install -d -m 0755 "$root/logs"
 node --input-type=module - "$repo/deploy/$service" "$stage/$service" "$root" <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
 const [source, target, root] = process.argv.slice(2);
@@ -20,7 +21,7 @@ const unit = readFileSync(source, 'utf8').split('\n').map(line => {
   const key = line.slice(0, pos);
   const value = line.slice(pos + 1).replace('/opt/xiaotai-flasher', () => root);
   // systemd reads WorkingDirectory as one literal path, including interior spaces.
-  if (key === 'WorkingDirectory') return key + '=' + value.replaceAll('%', '%%');
+  if (key === 'WorkingDirectory' || key === 'StandardOutput') return key + '=' + value.replaceAll('%', '%%');
   if (key === 'Environment' || key === 'ReadWritePaths') return key + '=' + quote(value);
   if (key === 'ExecStart') return 'ExecStart=' + quote(process.execPath) + ' scripts/firmware-sync-server.mjs';
   return line;
@@ -35,7 +36,7 @@ systemctl daemon-reload
 systemctl enable "$service"
 systemctl restart "$service"
 # Confirm that the process serves the API, including on a retry of the same commit.
-node --input-type=module <<'NODE'
+node --input-type=module - "$root/logs/firmware-sync.log" <<'NODE'
 import { setTimeout } from 'node:timers/promises';
 for (let i = 0; i < 15; i++) {
   try {
@@ -44,5 +45,5 @@ for (let i = 0; i < 15; i++) {
   } catch {}
   await setTimeout(300);
 }
-throw new Error('同步服务未就绪，请检查 127.0.0.1:9100 的占用情况、/var/log/xiaotai-firmware-sync.log 和 systemctl status xiaotai-firmware-sync');
+throw new Error(`同步服务未就绪，请检查 127.0.0.1:9100 的占用情况、${process.argv[2]} 和 systemctl status xiaotai-firmware-sync`);
 NODE
