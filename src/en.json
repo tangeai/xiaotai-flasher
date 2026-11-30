@@ -1,4 +1,9 @@
 {
+  "不是最新固件？": "Firmware out of date?",
+  "正在后台同步和校验固件，可能需要几分钟。你可以关闭帮助窗口。": "Syncing and verifying firmware in the background. This may take a few minutes. You can close Help.",
+  "当前使用自定义固件目录，请联系目录维护者更新。": "This workbench uses a custom firmware catalog. Contact its maintainer for updates.",
+  "同步完成，固件列表已更新。": "Sync complete. The firmware list has been updated.",
+  "未能确认同步结果，请稍后重试。": "Could not confirm the sync result. Please try again later.",
   "平台标识或名称无效。": "Invalid platform ID or name.",
   "此板型可浏览版本，暂不支持网页烧录。": "Firmware versions are available for browsing. Web flashing is unavailable for this board.",
   "高级设置": "Advanced settings",

@@ -58,6 +58,9 @@ fi
 if [[ "$command" == catalog ]]; then
   shift
   umask 022
+  if [[ $# -eq 0 ]]; then
+    exec python3 "$repo/scripts/sync_firmware.py" --catalog-dir "$root/board-catalog"
+  fi
   exec node "$repo/scripts/generate-boards.mjs" --output-dir "$root/board-catalog" "$@"
 fi
 

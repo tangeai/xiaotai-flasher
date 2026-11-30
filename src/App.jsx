@@ -4,7 +4,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { FirmwareFileInput } from './FirmwareFileInput.jsx';
 import { SplitWorkbench } from './SplitWorkbench.jsx';
 import brandMark from './assets/xiaotai-brand-mark.png';
-import { canonicalBoardSlug, loadBoardCatalog } from './catalog.mjs';
+import { boardLinkSlug, loadBoardCatalog } from './catalog.mjs';
 import { flashProtocol, localPlatforms } from './catalog-platforms.mjs';
 import { prepareFirmware } from './firmware.mjs';
 import { lierdaBoards, prepareLierdaFirmware } from './lierda-firmware.mjs';
@@ -800,7 +800,7 @@ function FlashSummary({ firmware, chip }) {
   );
 }
 
-function HelpDialog({ dialogRef, onClose }) {
+function HelpDialog({ dialogRef, onClose, onSync, syncMessage, syncing }) {
   return (
     <dialog
       id="troubleshooting"
@@ -819,6 +819,12 @@ function HelpDialog({ dialogRef, onClose }) {
       <p className="actions">
         {t('用桌面 Chrome 或 Edge 在 HTTPS 页面打开工作台，并使用支持数据传输的 USB 线。')}
       </p>
+      <p>
+        <button className="sync-link" type="button" onClick={onSync} disabled={syncing}>
+          {t('不是最新固件？')}
+        </button>
+      </p>
+      <p role="status" aria-live="polite">{syncMessage && t(syncMessage)}</p>
       <details className="settings-group">
         <summary>{t('找不到串口')}</summary>
         <p>{t('列表中已有开发板串口时，直接选择即可。若串口被占用，请关闭其他串口工具。')}</p>
@@ -927,6 +933,45 @@ export function App() {
   const invalidLierdaBaudrate = lierda && lierdaBaudrate === null;
   const [rate, setRate] = useState(logRates[0]);
   const [pending, setPending] = useState(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState('');
+
+  async function syncFirmware() {
+    if (syncing) return;
+    setSyncing(true);
+    setSyncMessage('正在后台同步和校验固件，可能需要几分钟。你可以关闭帮助窗口。');
+    const configURL = new URL('boards-source.json', document.baseURI);
+    const endpoint = new URL('api/firmware-sync', document.baseURI);
+    async function request(options) {
+      const response = await fetch(endpoint, { cache: 'no-store', signal: AbortSignal.timeout(15000), ...options });
+      if (!response.ok) throw new Error('Sync HTTP ' + response.status);
+      return response.json();
+    }
+    try {
+      const configResponse = await fetch(configURL, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+      const config = await configResponse.json();
+      if (new URL(config.boards_url, configURL).href !== new URL('board-catalog/boards.json', document.baseURI).href) {
+        setSyncMessage('当前使用自定义固件目录，请联系目录维护者更新。');
+        return;
+      }
+      let job = await request({ method: 'POST', headers: { 'X-Firmware-Sync': '1' } });
+      const id = job.id;
+      while (job.state === 'running' && job.id === id) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        job = await request();
+      }
+      if (!id || job.id !== id || job.state !== 'done') throw new Error('Firmware sync failed');
+      const updated = await loadBoardCatalog(configURL);
+      setCatalog({ ...updated, message: '' });
+      setSyncMessage('同步完成，固件列表已更新。');
+    } catch (error) {
+      console.error('Firmware sync:', error);
+      setSyncMessage('未能确认同步结果，请稍后重试。');
+    } finally {
+      setSyncing(false);
+    }
+  }
+
   const [helpOpen, setHelpOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [fullscreenError, setFullscreenError] = useState('');
@@ -964,7 +1009,7 @@ export function App() {
       .then(({ boards, platforms }) => {
         if (abort.signal.aborted) return;
         const requestedBoard = boards.find((board) => board.slug === requested) ??
-          boards.find((board) => board.slug === canonicalBoardSlug(requested));
+          boards.find((board) => boardLinkSlug(board.slug) === boardLinkSlug(requested));
         const board = requestedBoard ?? boards.find(entry => entry.platform === platforms.keys().next().value);
         setCatalog({
           boards, platforms,
@@ -1477,7 +1522,7 @@ export function App() {
           <LogConsole workbench={workbench} rate={rate} setRate={setRate} platform={catalog.loading ? undefined : protocol} />
         </SplitWorkbench>
       </main>
-      <HelpDialog dialogRef={helpDialog} onClose={() => setHelpOpen(false)} />
+      <HelpDialog onSync={syncFirmware} syncing={syncing} syncMessage={syncMessage} dialogRef={helpDialog} onClose={() => setHelpOpen(false)} />
       <dialog
         ref={confirmDialog}
         aria-labelledby="confirm-title"

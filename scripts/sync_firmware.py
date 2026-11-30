@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""从 GitHub Release 同步完整固件，生成独立的本地目录快照。"""
+"""从 GitHub Release 同步完整固件，校验并发布本地固件目录。"""
 import argparse
 import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -63,7 +64,8 @@ BOARDS = (
     Board("qiming-esp32p4", "启明开发板 · ESP32-P4", "ESP32-P4", aliases=("wt99p461-s1-1v1",)),
     Board("xmini-esp32c3", "Xmini-esp32c3 · ESP32-C3", "ESP32-C3", aliases=("xmini-c3-v3",)),
     Board("sibo-esp32c3", "四博-ESP32-C3", "ESP32-C3", aliases=("mz28-ai-ppd-v12", "mz28")),
-    Board("esp32s31", "ESP32S31", "ESP32-S31", "eps32s31", ("jc1060f570c",)),
+    Board("guition-esp32s31", "晶彩开发板 · ESP32-S31（7寸屏）", "ESP32-S31",
+          aliases=("esp32s31", "eps32s31", "jc1060f570c")),
     Board("lckfb-bk7258", "立创实战派开发板 · BK7258", "BK7258"),
     Board("mgkfb-bk7258", "觅感 AI 玩具开发板 · BK7258（双屏眼睛）", "BK7258"),
     Board("lierda-ec718pm-lite", "EC718PM-Lite语音板", "EC718PM"),
@@ -160,7 +162,7 @@ def select_images(repo, releases):
     published = sorted((r for r in releases if not r["draft"] and not r["prerelease"]),
                        key=lambda r: r["published_at"], reverse=True)
     selected = {}
-    for release in published[:1]:
+    for release in published[:2]:
         for asset in release["assets"]:
             name = asset["name"]
             if not name.lower().endswith((".bin", ".binpkg")):
@@ -174,7 +176,7 @@ def select_images(repo, releases):
             previous = selected.get(image.filename)
             if previous and image.idf == previous.idf and tag == previous.tag:
                 raise ValueError(f"{repo}/{tag} 同一板型、版本和 IDF 存在多个附件：{name}")
-            if not previous or image.idf > previous.idf:
+            if not previous or (tag == previous.tag and image.idf > previous.idf):
                 selected[image.filename] = image
     return selected.values()
 
@@ -224,7 +226,7 @@ def mirror(image, previous, firmware, stage):
         return False
 
 
-def restore_archived_board(board, entries, firmware, stage):
+def restore_archived_board(board, entries, firmware, stage, *, published_locally):
     """Recover a catalogued C3 full image when upstream no longer lists the board."""
     releases = []
     restored = 0
@@ -273,12 +275,18 @@ def restore_archived_board(board, entries, firmware, stage):
             releases.append(dict(old, bin_url="./firmware/" + filename, source_url=source_url))
             break
         else:
-            print(f"找不到通过校验的本地归档 {name}", file=sys.stderr)
+            message = f"找不到通过校验的本地归档：{name}"
+            if published_locally:
+                raise ValueError(message)
+            print(message, file=sys.stderr)
     return releases, restored
 
 
 def sync(directory, releases_for=list_releases):
-    source = json.loads((directory / "boards.json").read_text(encoding="utf-8-sig"))
+    directory.mkdir(parents=True, exist_ok=True)
+    live = directory / "boards.json"
+    seed = live if live.exists() else DEFAULT_DIR.parent / "boards.json"
+    source = json.loads(seed.read_text(encoding="utf-8-sig"))
     boards, history = {}, {}
     for old in source["boards"]:
         board = BY_NAME.get(old["slug"])
@@ -288,6 +296,7 @@ def sync(directory, releases_for=list_releases):
         if board.slug in boards or old["chip"] != board.chip:
             raise ValueError("本地板型重复或芯片不一致：" + old["slug"])
         boards[board.slug] = dict(old, slug=board.slug, model=board.model, releases=[])
+        boards[board.slug].setdefault("platform", board.platform)
         history[board.slug] = {entry["sha256"]: entry for entry in old["releases"]}
 
     firmware = directory / "firmware"
@@ -327,12 +336,25 @@ def sync(directory, releases_for=list_releases):
         for slug in ("xmini-esp32c3", "sibo-esp32c3"):
             row = boards.get(slug)
             if row and not row["releases"]:
-                row["releases"], recovered = restore_archived_board(BY_NAME[slug], history[slug], firmware, stage)
+                row["releases"], recovered = restore_archived_board(
+                    BY_NAME[slug], history[slug], firmware, stage, published_locally=live.exists())
                 restored += recovered
         count = sum(len(row["releases"]) for row in boards.values())
         if not count:
             raise ValueError("没有匹配的固件。")
         catalog = dict(source, boards=list(boards.values()))
+        if "platforms" not in source:
+            defaults = json.loads((DEFAULT_DIR.parent / "boards.json").read_text(encoding="utf-8"))["platforms"]
+            names = {row["platform"]: row["platform_name"] for row in defaults}
+            legacy_names = {}
+            for row in boards.values():
+                if "platform_name" in row:
+                    key, name = row["platform"], row["platform_name"]
+                    if legacy_names.setdefault(key, name) != name:
+                        raise ValueError(f"旧目录中的平台名称不一致：{key}")
+            names.update(legacy_names)
+            catalog["platforms"] = [dict(platform=key, platform_name=name) for key, name in names.items()
+                                    if any(row["platform"] == key for row in boards.values())]
         snapshots = sorted(directory.glob("boards-????-??-??T??-??-??.*Z.json"))
         if snapshots:
             latest = snapshots[-1]
@@ -355,10 +377,22 @@ def sync(directory, releases_for=list_releases):
     return snapshot
 
 
+def publish(directory, releases_for=list_releases):
+    snapshot = sync(directory, releases_for)
+    subprocess.run(["node", str(Path(__file__).with_name("check-firmware-catalog.mjs")), str(snapshot)], check=True)
+    live = directory / "boards.json"
+    if not live.exists() or live.read_bytes() != snapshot.read_bytes():
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            ready = Path(tmp) / "boards.json"
+            shutil.copyfile(snapshot, ready)
+            os.replace(ready, live)
+    print(f"已校验并发布 {live}。")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog-dir", type=Path, default=DEFAULT_DIR, help="含 boards.json 的本地目录")
     try:
-        sync(parser.parse_args().catalog_dir.resolve())
-    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        publish(parser.parse_args().catalog_dir.resolve())
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(f"同步失败：{error}")

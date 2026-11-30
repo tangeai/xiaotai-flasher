@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { canonicalBoardSlug, downloadFirmware, publishedBoards, publishedCatalog } from '../src/catalog.mjs';
+import { boardLinkSlug, downloadFirmware, publishedBoards, publishedCatalog } from '../src/catalog.mjs';
 import { catalogPlatforms, flashProtocol } from '../src/catalog-platforms.mjs';
 import { lierdaBoards } from '../src/lierda-boards.mjs';
 
@@ -22,6 +22,7 @@ test('the manual firmware catalog loads and uses the Nginx BIN paths', () => {
         assert.ok([
           `./firmware/${hardware.firmwareKey}-v${release.version}-${release.sha256}.binpkg`,
           `./firmware/v${release.version}-${hardware.slug}.binpkg`,
+          `./firmware/v${release.version}_${hardware.slug}.binpkg`,
         ].includes(release.bin_url));
       } else {
         assert.match(release.bin_url, /^\.\/firmware\/[A-Za-z0-9][A-Za-z0-9._+-]{0,249}\.bin$/);
@@ -107,11 +108,11 @@ test('displays the current prerelease label for older external catalogs', () => 
 
 test('the CoreS3-Lite display variant resolves to the same catalog board', () => {
   const catalog = JSON.parse(readFileSync(new URL('../boards.json', import.meta.url)));
-  const slug = canonicalBoardSlug('m5stack-cores3-lite-ili9342c');
-  const boards = catalog.boards.filter((board) => canonicalBoardSlug(board.slug) === slug);
+  const slug = boardLinkSlug('m5stack-cores3-lite-ili9342c');
+  const boards = catalog.boards.filter((board) => boardLinkSlug(board.slug) === slug);
   assert.equal(boards.length, 1);
-  assert.equal(boards[0].slug, 'm5stack-cores3-lite');
-  assert.ok(boards[0].releases.some((release) => release.bin_url.includes('_ili9342c_')));
+  assert.equal(boards[0].slug, 'm5stack-esp32s3-cores3-lite');
+  assert.ok(boards[0].releases.some((release) => release.bin_url.includes('_m5stack-esp32s3-cores3-lite_')));
 });
 
 test('loads dated firmware snapshots with screen-size slugs and canonical BINPKG paths', () => {

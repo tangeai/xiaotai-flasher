@@ -785,3 +785,14 @@ body > #root {
     min-height: 100dvh;
   }
 }
+
+.sync-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.sync-link:disabled { opacity: .65; cursor: wait; }

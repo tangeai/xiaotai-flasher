@@ -1,3 +1,3 @@
 {
-  "boards_url": "./firmware-catalog.json"
+  "boards_url": "./board-catalog/boards.json"
 }

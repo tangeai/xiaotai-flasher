@@ -21,113 +21,201 @@
       "chip": "ESP32-S3",
       "releases": [
         {
-          "version": "v0.3.0 · xiaotai-esp32",
-          "bin_url": "./firmware/xiaotai-szpi-s3-v0.3.0-full-16MB.bin",
-          "sha256": "b368c59e5c300b9b7f021baa1c66aa34c1a12b5e00d6e2529f1dabd0a2ef3159",
+          "version": "v0.5.3 · xiaotai-esp32",
           "status": "published",
+          "bin_url": "./firmware/v0.5.3_lckfb-esp32s3_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.3/v0.5.3_lckfb-esp32s3_merged.bin",
+          "sha256": "9d48adcfe0929c9f6c8b8f6a9944cfcea1d3a2328bb11b1841b355817ed2a36e",
           "recommended": true
         },
         {
-          "version": "v1.2.0 · xiaotai（特别版）",
+          "version": "v0.5.2 · xiaotai-esp32",
+          "status": "published",
+          "bin_url": "./firmware/v0.5.2_lckfb-esp32s3_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.2/v0.5.2_lckfb-esp32s3_merged.bin",
+          "sha256": "54a2c1652477353bcc7a3bec889c285801a91169e6238675dd02288afc15875a"
+        },
+        {
+          "version": "v1.2.0 · xiaotai",
           "bin_url": "./firmware/v1.2.0_lckfb-esp32s3_merged.bin",
           "sha256": "5dbf7e5536fe6993aeea13acf31becf9b79c6c9b4b2eb480279512fb99c307f2",
-          "status": "published"
+          "status": "published",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.2.0/v1.2.0_lckfb-esp32s3_merged.bin"
+        },
+        {
+          "version": "v1.0.0 · xiaotai",
+          "status": "published",
+          "bin_url": "./firmware/v1.0.0_lckfb-esp32s3_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.0.0/v1.0.0_lckfb-esp32s3_merged.bin",
+          "sha256": "62cf860c409f9dadd71f8c7dfefac4db753ed31771f2058dc40021b2ebc687b1"
         }
       ]
     },
     {
       "platform": "esp32",
-      "slug": "m5stack-cores3-lite",
+      "slug": "m5stack-esp32s3-cores3-lite",
       "model": "M5Stack开发板 · ESP32-S3(CoreS3-Lite)",
       "chip": "ESP32-S3",
       "releases": [
         {
-          "version": "v0.3.0 · xiaotai-esp32",
-          "bin_url": "./firmware/xiaotai-cores3-lite-v0.3.0-full-16MB.bin",
-          "sha256": "321df475536497612f529495364870ee75d737077fe74069fc68e39fd08fc48f",
+          "version": "v0.5.3 · xiaotai-esp32",
           "status": "published",
+          "bin_url": "./firmware/v0.5.3_m5stack-esp32s3-cores3-lite_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.3/v0.5.3_m5stack-cores3-lite_merged.bin",
+          "sha256": "4af3c89a22832dfbf70929cc24f0972281dfbf771aa560e76494be5f4945b9d8",
           "recommended": true
         },
         {
-          "version": "v1.2.0 · xiaotai（特别版）",
-          "bin_url": "./firmware/v1.2.0_m5stack-cores3-lite_ili9342c_merged.bin",
+          "version": "v0.5.2 · xiaotai-esp32",
+          "status": "published",
+          "bin_url": "./firmware/v0.5.2_m5stack-esp32s3-cores3-lite_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.2/v0.5.2_m5stack-cores3-lite_merged.bin",
+          "sha256": "bcce28dd2d90eb76cb24ef19111a8fd4a560a4d3775e2adccc4390c3e4aacbd2"
+        },
+        {
+          "version": "v1.2.0 · xiaotai",
+          "bin_url": "./firmware/v1.2.0_m5stack-esp32s3-cores3-lite_merged.bin",
           "sha256": "83c6319ce6f6d3b56d0548e279b8f02b2bf266051c355861fa474e2d3011776a",
-          "status": "published"
+          "status": "published",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.2.0/v1.2.0_m5stack-cores3-lite_ili9342c_merged.bin"
+        },
+        {
+          "version": "v1.0.0 · xiaotai",
+          "status": "published",
+          "bin_url": "./firmware/v1.0.0_m5stack-esp32s3-cores3-lite_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.0.0/v1.0.0_m5stack-cores3-lite_ili9342c_merged.bin",
+          "sha256": "f59c6f2e45253b921f1b1c9bc7b41dbe573e48db66633e320723e1e54d0d92df"
         }
       ]
     },
     {
       "platform": "esp32",
-      "slug": "waveshare-esp32p4-touch-lcd-43c-v10",
-      "model": "微雪开发板 · ESP32-P4（4.3寸屏）",
+      "slug": "waveshare-p4-3.5",
+      "model": "微雪开发板 · ESP32-P4(3.5寸屏)",
+      "chip": "ESP32-P4",
+      "releases": [
+        {
+          "version": "v0.5.3 · xiaotai-esp32",
+          "status": "published",
+          "bin_url": "./firmware/v0.5.3_waveshare-esp32p4-3.5_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.3/v0.5.3_waveshare-esp32p4-3.5_merged.bin",
+          "sha256": "c8e592209c41aa29df784b1a36e120926d5dff7d4d561fe7c512c7590e50a495",
+          "recommended": true
+        },
+        {
+          "version": "v0.5.2 · xiaotai-esp32",
+          "status": "published",
+          "bin_url": "./firmware/v0.5.2_waveshare-esp32p4-3.5_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.2/v0.5.2_waveshare-esp32p4-3.5_merged.bin",
+          "sha256": "abebd90b10c9d23e5a48d6904b4300aff9cbadab32da18bed47caaf217659539"
+        }
+      ]
+    },
+    {
+      "slug": "guition-esp32s31",
+      "model": "晶彩开发板 · ESP32-S31（7寸屏）",
+      "chip": "ESP32-S31",
+      "platform": "esp32",
+      "releases": [
+        {
+          "version": "v0.5.3 · xiaotai-esp32",
+          "status": "published",
+          "bin_url": "./firmware/v0.5.3_guition-esp32s31_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.3/v0.5.3_guition-esp32s31_merged.bin",
+          "sha256": "a24d864b29b1fcd800f6595df798030b74134765d42806117e886e47b80114b0",
+          "recommended": true
+        },
+        {
+          "version": "v0.5.2 · xiaotai-esp32",
+          "status": "published",
+          "bin_url": "./firmware/v0.5.2_guition-esp32s31_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.2/v0.5.2_guition-esp32s31_merged.bin",
+          "sha256": "f2c1af9b8e1a56ccc48739a3c74c57ea87c8109336e43f24e0e0f6a0f21a119f"
+        }
+      ]
+    },
+    {
+      "platform": "esp32",
+      "slug": "waveshare-p4-4.3",
+      "model": "微雪开发板 · ESP32-P4(4.3寸屏)",
       "chip": "ESP32-P4",
       "releases": [
         {
           "version": "v1.2.0 · xiaotai",
-          "bin_url": "./firmware/v1.2.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin",
+          "bin_url": "./firmware/v1.2.0_waveshare-esp32p4-4.3_merged.bin",
           "sha256": "bc3780bbc1a4f5b254bd3a8213f04840d6979de2d659cba8a06a40b1b5108d13",
           "status": "published",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.2.0/v1.2.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin",
           "recommended": true
-        }
-      ]
-    },
-    {
-      "platform": "esp32",
-      "slug": "waveshare-p4-rev3",
-      "model": "微雪开发板 · ESP32-P4（3.5寸屏）",
-      "chip": "ESP32-P4",
-      "releases": [
+        },
         {
-          "version": "v0.3.0 · xiaotai-esp32",
-          "bin_url": "./firmware/xiaotai-waveshare-p4-rev3-v0.3.0-full-16MB.bin",
-          "sha256": "cde9353befeb59a37cbd45105e5d4cbe011f8748841bd8bebb7b92544395e3c3",
+          "version": "v1.0.0 · xiaotai",
           "status": "published",
-          "recommended": true
+          "bin_url": "./firmware/v1.0.0_waveshare-esp32p4-4.3_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.0.0/v1.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin",
+          "sha256": "0de69b75d035ec30e45b171efe345288a5f13e7b25466771f74619d1cd0e0124"
         }
       ]
     },
     {
       "platform": "esp32",
-      "slug": "wt99p461-s1-1v1",
+      "slug": "qiming-esp32p4",
       "model": "启明开发板 · ESP32-P4",
       "chip": "ESP32-P4",
       "releases": [
         {
-          "version": "v0.3.0 · xiaotai-esp32",
-          "bin_url": "./firmware/xiaotai-wt99p461-s1-1v1-v0.3.0-full-16MB.bin",
-          "sha256": "52505c513312ecc947fec83184b45e271469ee5fb35fccd2e9be8482c6c71d07",
+          "version": "v0.5.3 · xiaotai-esp32",
           "status": "published",
+          "bin_url": "./firmware/v0.5.3_qiming-esp32p4_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.3/v0.5.3_qiming-esp32p4_merged.bin",
+          "sha256": "2a72e07474203a726c74d4c18ed3a66f782f93479bd36562e1c7949eaa29ab05",
           "recommended": true
+        },
+        {
+          "version": "v0.5.2 · xiaotai-esp32",
+          "status": "published",
+          "bin_url": "./firmware/v0.5.2_qiming-esp32p4_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.2/v0.5.2_qiming-esp32p4_merged.bin",
+          "sha256": "0da73da29be5ec189742b73aebb3ce9c551f21181494cb1f5e8bbe8c0a4e0c7b"
         }
       ]
     },
     {
       "platform": "esp32",
-      "slug": "xmini-c3-v3",
-      "model": "Xmini-C3-V3 · ESP32-C3",
+      "slug": "xmini-esp32c3",
+      "model": "Xmini-esp32c3 · ESP32-C3",
       "chip": "ESP32-C3",
       "releases": [
         {
-          "version": "xmini-c3-v3-app-v0.1.0 · xiaotai-esp32（测试版）",
-          "bin_url": "./firmware/xiaotai-xmini-c3-v3-app-v0.1.0-full-16MB.bin",
-          "sha256": "398f95bbc9455678df4902fb8ade4a25330b2dfe0f8a41e598e1b69d737633f1",
+          "version": "v0.5.3 · xiaotai-esp32",
           "status": "published",
+          "bin_url": "./firmware/v0.5.3_xmini-esp32c3_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.3/v0.5.3_xmini-esp32c3_merged.bin",
+          "sha256": "808eb04b4884a7d77ce6625c24a2fd7bbbebdd301855ee34eaaf1ec6c315347b",
           "recommended": true
+        },
+        {
+          "version": "v0.5.2 · xiaotai-esp32",
+          "status": "published",
+          "bin_url": "./firmware/v0.5.2_xmini-esp32c3_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/v0.5.2/v0.5.2_xmini-esp32c3_merged.bin",
+          "sha256": "335bd66ea52b67bf5f711e2bd776880cfcbc562e220951cca85ba037709acab1"
         }
       ]
     },
     {
       "platform": "esp32",
-      "slug": "mz28-ai-ppd-v12",
-      "model": "MZ28-AI-PPD V1.2",
+      "slug": "sibo-esp32c3",
+      "model": "四博-ESP32-C3",
       "chip": "ESP32-C3",
       "releases": [
         {
           "version": "mz28-ai-app-v1.0.0 · xiaotai-esp32",
-          "bin_url": "./firmware/xiaotai-mz28-1.0.0-full-8MB.bin",
+          "bin_url": "./firmware/v1.0.0_sibo-esp32c3_merged.bin",
           "sha256": "5b867f598b5898e522fb1936f19434ea8e76d7aecf6434112e0b33032e919687",
           "status": "published",
-          "recommended": true
+          "recommended": true,
+          "source_url": "https://github.com/tangeai/xiaotai-esp32/releases/download/mz28-ai-app-v1.0.0/xiaotai-mz28-1.0.0-full-8MB.bin"
         }
       ]
     },
@@ -143,7 +231,15 @@
           "sha256": "40dc1738625105dd22ef0b89d41a7872991609d9301a91226126f44483832822",
           "status": "published",
           "embedded_version": "1.2.0+build.112",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.2.0/v1.2.0_lckfb-bk7258_all-app.bin",
           "recommended": true
+        },
+        {
+          "version": "v1.0.0 · xiaotai",
+          "status": "published",
+          "bin_url": "./firmware/v1.0.0_lckfb-bk7258_all-app.bin",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.0.0/v1.0.0_lckfb-bk7258_all-app.bin",
+          "sha256": "24a8ecc0a906efbeebb445197a04838c64de548e3264f846016144a14e87553d"
         }
       ],
       "flash_bytes": 8388608
@@ -160,7 +256,15 @@
           "sha256": "9c556d33c1a2e475b9a5ee28c0022ee22ca2b012f8dfa2a048a3a5ed5badeb0e",
           "status": "published",
           "embedded_version": "1.2.0+build.60",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.2.0/v1.2.0_mgkfb-bk7258_all-app.bin",
           "recommended": true
+        },
+        {
+          "version": "v1.0.0 · xiaotai",
+          "status": "published",
+          "bin_url": "./firmware/v1.0.0_mgkfb-bk7258_all-app.bin",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v1.0.0/v1.0.0_mgkfb-bk7258_all-app.bin",
+          "sha256": "2c7fb16c3715ce7a9eb44cbd8222e817096f286d9c4c5bc778502d5e23167428"
         }
       ],
       "flash_bytes": 8388608
@@ -177,11 +281,21 @@
         {
           "version": "1.0.1",
           "status": "published",
-          "bin_url": "./firmware/v1.0.1-lierda-ec718pm-lite.binpkg",
+          "bin_url": "./firmware/v1.0.1_lierda-ec718pm-lite.binpkg",
           "source_filename": "v1.0.1-lierda-ec718pm-lite.binpkg",
           "byte_length": 3449160,
           "sha256": "41cfc6373f03c0d3bf4d480dfabec0c527bfc03b5fbdd4849e984715c266f98e",
+          "source_url": "https://github.com/tangeai/xiaotai-lierda/releases/download/v1.0.1/v1.0.1-lierda-ec718pm-lite.binpkg",
           "recommended": true
+        },
+        {
+          "version": "1.0.0",
+          "status": "published",
+          "bin_url": "./firmware/v1.0.0_lierda-ec718pm-lite.binpkg",
+          "source_filename": "2026_11_21_16_05_10_lite.binpkg",
+          "byte_length": 3449160,
+          "sha256": "41cfc6373f03c0d3bf4d480dfabec0c527bfc03b5fbdd4849e984715c266f98e",
+          "source_url": "https://github.com/tangeai/xiaotai-lierda/releases/download/lite-v1.0.0/2026_11_21_16_05_10_lite.binpkg"
         }
       ]
     },
@@ -197,10 +311,11 @@
         {
           "version": "1.0.0",
           "status": "published",
-          "bin_url": "./firmware/v1.0.0-lierda-ec718pm-pro.binpkg",
+          "bin_url": "./firmware/v1.0.0_lierda-ec718pm-pro.binpkg",
           "source_filename": "v1.0.0-lierda-ec718pm-pro.binpkg",
           "byte_length": 7874088,
           "sha256": "ea76fe7dd380c64f14a48e6ed0f29d29efddb28fa27cee5ce973a5fd3dede5a3",
+          "source_url": "https://github.com/tangeai/xiaotai-lierda/releases/download/v1.0.1/v1.0.0-lierda-ec718pm-pro.binpkg",
           "recommended": true
         }
       ]
@@ -208,7 +323,7 @@
     {
       "platform": "lierda",
       "slug": "lierda-ec718hm-pro",
-      "model": "EC718HM-Pro视频通话板",
+      "model": "EC718HM-Pro视频板",
       "chip": "EC718HM",
       "flash_bytes": 8388608,
       "modem": "NT26F9D0",
@@ -217,10 +332,11 @@
         {
           "version": "0.1.0",
           "status": "published",
-          "bin_url": "./firmware/v0.1.0-lierda-ec718hm-pro.binpkg",
+          "bin_url": "./firmware/v0.1.0_lierda-ec718hm-pro.binpkg",
           "source_filename": "v0.1.0-lierda-ec718hm-pro.binpkg",
           "byte_length": 4686592,
           "sha256": "e9daa7f430c7369520bc7acb5963be895c3aa5efe2f6ef5a2fa5d983be9b682f",
+          "source_url": "https://github.com/tangeai/xiaotai-lierda/releases/download/v1.0.1/v0.1.0-lierda-ec718hm-pro.binpkg",
           "recommended": true
         }
       ]

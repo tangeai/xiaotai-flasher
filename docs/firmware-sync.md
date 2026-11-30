@@ -1,6 +1,6 @@
 # 本地固件目录同步规则
 
-需要 Python 3.8 或更新版本，仅使用标准库。在仓库根目录运行以下命令。
+需要 Python 3.8 或更新版本和项目要求的 Node.js。在仓库根目录运行以下命令。
 
 ```bash
 python3 scripts/sync_firmware.py
@@ -10,12 +10,12 @@ Windows 可用 `py -3 scripts/sync_firmware.py`。指定其他已有目录时，
 
 **换机器或清理目录前，请保留以下文件。**
 
-- `board-catalog/boards.json` 是同步输入，包含平台、板型和已有版本记录。该目录由 Git 忽略，新检出项目时需要从已有目录复制这份文件。
+- `board-catalog/boards.json` 是同步输入，包含平台、板型和已有版本记录。该目录由 Git 忽略，首次启动时使用仓库根目录的 `boards.json` 作为初始目录。
 - Xmini 和四博的旧 Release 已下线。每款板至少保留一份完整 BIN，可以是 `board-catalog/firmware/` 中的现用文件，也可以是项目 `releases/**/firmware/` 中的原始归档。脚本会按目录记录的 SHA-256 核对后恢复。
 
-首次运行或目录内容有变化时，输出一个 UTC 时间命名的快照，例如 `board-catalog/boards-2026-11-27T07-30-45.123456Z.json`。原始 `boards.json` 保留供下次读取。发布时可以先核对快照，再将它与所引用的 `firmware/` 文件一起部署。旧快照和旧固件会保留在磁盘上。
+首次运行或目录内容有变化时，输出一个 UTC 时间命名的快照，例如 `board-catalog/boards-2026-11-27T07-30-45.123456Z.json`。脚本验证每个镜像的大小、SHA-256，并用工作台的目录解析器检查快照。通过后原子替换同目录的 `boards.json`。版本退出最近两个 Release 后，旧快照和 `firmware/` 中的原文件仍保留。下载先写入临时目录，只有大小和 SHA-256 均通过才写入 `firmware/`；校验失败时丢弃本次临时下载。
 
-下次运行仍会检查三个仓库的 Release。已通过大小和 SHA-256 校验的文件直接复用。每次只补齐各仓库最新正式 Release 中缺失的匹配固件。若仅删了该 Release 的 JSON 条目，脚本会校验并复用已有文件，在新快照中恢复条目。生成内容与最近一次快照一致时，命令显示“固件和目录已是最新”并返回已有快照路径。已有同名文件的摘要有冲突时，脚本报出具体路径并停止，以保护旧快照引用的内容。
+下次运行仍会检查三个仓库的 Release。已通过大小和 SHA-256 校验的文件直接复用。每次补齐各仓库按发布时间排序的最近两个正式 Release 中缺失的匹配固件。若仅删了该 Release 的 JSON 条目，脚本会校验并复用已有文件，在新快照中恢复条目。生成内容与最近一次快照一致时，命令显示“固件和目录已是最新”并返回已有快照路径。已有同名文件的摘要有冲突时，脚本报出具体路径并停止，以保护旧快照引用的内容。
 
 每条固件记录用 `source_url` 保存重命名前的附件地址，供核对来源。工作台仍通过 `bin_url` 下载已校验的本地文件。Xmini 和四博的旧 Release 已下线，其历史附件地址按旧目录中的仓库、标签和原文件名还原；若归档缺少仓库或标签，则保留旧目录的来源路径。
 
@@ -57,7 +57,7 @@ python3 -B test/test_sync_firmware.py
 | qiming-esp32p4 | 启明开发板 · ESP32-P4 | `vX.Y.Z_qiming-esp32p4_merged.bin` | wt99p461-s1-1v1 |
 | xmini-esp32c3 | Xmini-esp32c3 · ESP32-C3 | `vX.Y.Z_xmini-esp32c3_merged.bin` | xmini-c3-v3 |
 | sibo-esp32c3 | 四博-ESP32-C3 | `vX.Y.Z_sibo-esp32c3_merged.bin` | mz28-ai-ppd-v12、mz28 |
-| esp32s31 | ESP32S31 | `vX.Y.Z_eps32s31_merged.bin` | jc1060f570c（GUITION-JC1060F570C-V1.0），存储名沿用 eps32s31 |
+| guition-esp32s31 | 晶彩开发板 · ESP32-S31（7寸屏） | `vX.Y.Z_guition-esp32s31_merged.bin` | esp32s31、eps32s31、jc1060f570c（GUITION-JC1060F570C-V1.0） |
 | lckfb-bk7258 | 立创实战派开发板 · BK7258 | `vX.Y.Z_lckfb-bk7258_all-app.bin` | — |
 | mgkfb-bk7258 | 觅感 AI 玩具开发板 · BK7258（双屏眼睛） | `vX.Y.Z_mgkfb-bk7258_all-app.bin` | — |
 | lierda-ec718pm-lite | EC718PM-Lite语音板 | `vX.Y.Z_lierda-ec718pm-lite.binpkg` | 旧时间戳附件的 lite 后缀 |

@@ -77,9 +77,25 @@ ESP32 完整 BIN 写入前会检查启动镜像、分区表及对应芯片的应
 }
 ```
 
-源码自带空目录，可直接导入本地固件。通过安装脚本部署后，修改部署根目录下的 `boards-source.json` 并执行 `update`。独立静态托管时，可直接修改站点中的 `boards-source.json`。
+默认从 `./board-catalog/boards.json` 读取固件。通过安装脚本部署后，修改部署根目录下的 `boards-source.json` 并执行 `update`。独立静态托管时，可直接修改站点中的 `boards-source.json`。
 
 本地按板型命名规则同步三个仓库的 Release，可运行 `python3 scripts/sync_firmware.py`。详见[本地固件目录同步规则](docs/firmware-sync.md)。
+
+### 帮助中的固件同步入口
+
+运行 `npm run dev` 或 `npm run preview` 后，打开右上角「常见问题」，点击「不是最新固件？」。工作台在后台同步三个仓库最近两个正式 Release，完成后自动刷新版本列表。关闭帮助窗口可以继续操作。
+
+生产部署使用 Nginx 片段中的 `/web-flasher/api/firmware-sync` 路由和仓库附带的 systemd 服务。服务器需要 Python 3 和 Node.js。在默认部署路径下运行以下命令，并确保部署根目录的 `boards-source.json` 指向 `./board-catalog/boards.json`。修改该配置后执行部署脚本的 `update` 并重新加载 Nginx 路由。
+
+```bash
+id xiaotai-sync || sudo useradd --system --no-create-home xiaotai-sync
+sudo chown -R xiaotai-sync /opt/xiaotai-flasher/board-catalog
+sudo install -m 0644 deploy/xiaotai-firmware-sync.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now xiaotai-firmware-sync
+```
+
+服务复用发布锁，多个页面的并发点击共用一个任务。服务日志可通过 `journalctl -u xiaotai-firmware-sync` 查看。使用独立静态托管时，需自行提供同源同步接口。外部目录由其维护者发布。
 
 ### 手动上传新固件
 
@@ -141,7 +157,7 @@ node scripts/generate-boards.mjs --output-dir ./releases/board-catalog
 
 ## 安装和部署
 
-目标服务器需要 Linux、Bash、Git、Node.js（20.x 至少 20.19，或 22.12 及以上）、npm、tar、`flock` 和 Nginx。服务器需要能访问 GitHub、Release 下载地址和 npm 依赖源。以下用 `/opt/xiaotai-flasher` 作为部署目录，网址为 `https://xiaotai.chat/web-flasher/`。已登录 `root` 时可省略 `sudo`。
+目标服务器需要 Linux、Bash、Git、Node.js（20.x 至少 20.19，或 22.12 及以上）、Python 3、npm、tar、`flock` 和 Nginx。服务器需要能访问 GitHub、Release 下载地址和 npm 依赖源。以下用 `/opt/xiaotai-flasher` 作为部署目录，网址为 `https://xiaotai.chat/web-flasher/`。已登录 `root` 时可省略 `sudo`。
 
 ### 1. 安装工作台和固件目录
 
@@ -167,7 +183,7 @@ sudo env BOARDS_URL=/web-flasher/board-catalog/boards.json \
   bash /opt/xiaotai-flasher/xiaotai-flasher/scripts/install.sh
 ```
 
-安装成功后，按[手动上传新固件](#手动上传新固件)放置 BIN 和目录文件，或用 `sudo /opt/xiaotai-flasher/deploy-prod.sh catalog` 从 GitHub 生成正式版目录。
+安装成功后，按[手动上传新固件](#手动上传新固件)放置 BIN 和目录文件，或用 `sudo /opt/xiaotai-flasher/deploy-prod.sh catalog` 同步各仓库最近两个正式 Release，与帮助入口使用同一脚本。
 
 `BOARDS_URL` 首次安装时写入部署目录的 `boards-source.json`。已有部署要改目录链接时，编辑该文件后执行 `update`。如果脚本提示找不到 `node` 或 `npm`，先用 `sudo node --version` 和 `sudo npm --version` 检查安装用户的环境。
 

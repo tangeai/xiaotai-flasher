@@ -1,0 +1,18 @@
+[Unit]
+Description=Xiaotai firmware catalog sync
+After=network.target
+
+[Service]
+User=xiaotai-sync
+WorkingDirectory=/opt/xiaotai-flasher/xiaotai-flasher
+Environment=CATALOG_DIR=/opt/xiaotai-flasher/board-catalog
+Environment=DEPLOY_LOCK=/opt/xiaotai-flasher/deploy.lock
+ExecStart=/usr/bin/env node scripts/firmware-sync-server.mjs
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/xiaotai-flasher/board-catalog
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

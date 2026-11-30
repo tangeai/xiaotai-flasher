@@ -121,13 +121,14 @@ test('sync retains deployed curated BINs and display metadata without restoring 
   const bk = boards.find(board => board.chip === 'BK7258');
   bk.releases[0].version += '（特别版）';
   bk.releases[0].embedded_version = '1.2.0+build.112';
-  const curated = structuredClone(curatedCatalog.boards.find(board => board.slug === 'xmini-c3-v3'));
+  const curated = structuredClone(curatedCatalog.boards.find(board => board.slug === 'xmini-esp32c3'));
   const pinned = curated.releases[0];
+  curated.releases = [pinned];
   curated.releases.push(
     { ...pinned, version: 'wrong hash', sha256: 'c'.repeat(64) },
     { ...pinned, version: 'wrong URL', bin_url: './firmware/other.bin' },
   );
-  const offline = structuredClone(curatedCatalog.boards.find(board => board.slug === 'mz28-ai-ppd-v12'));
+  const offline = structuredClone(curatedCatalog.boards.find(board => board.slug === 'sibo-esp32c3'));
   offline.releases[0].status = 'offline';
   const withdrawn = { ...curated, slug: 'previously-generated', releases: [pinned] };
   await writeFile(join(output, 'boards.json'), JSON.stringify({ boards: [...boards, curated, offline, withdrawn] }));

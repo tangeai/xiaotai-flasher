@@ -60,8 +60,8 @@ class FirmwareSyncTests(unittest.TestCase):
         cases = [
             (0, "xiaotai-xmini-c3-v3-app-v0.1.0-full-16MB.bin", "v0.1.0_xmini-esp32c3_merged.bin"),
             (0, "xiaotai-mz28-1.0.0-full-8MB.bin", "v1.0.0_sibo-esp32c3_merged.bin"),
-            (0, "v0.4.0_jc1060f570c_idf6.1_merged.bin", "v0.4.0_eps32s31_merged.bin"),
-            (0, "v2.0.0_eps32s31_merged.bin", "v2.0.0_eps32s31_merged.bin"),
+            (0, "v0.4.0_jc1060f570c_idf6.1_merged.bin", "v0.4.0_guition-esp32s31_merged.bin"),
+            (0, "v2.0.0_eps32s31_merged.bin", "v2.0.0_guition-esp32s31_merged.bin"),
             (2, "v0.1.0-lierda-ec718hm-pro.binpkg", "v0.1.0_lierda-ec718hm-pro.binpkg"),
             (2, "2026_10_11_21_26_44_pro.binpkg", "v0.2.0_lierda-ec718pm-pro.binpkg"),
         ]
@@ -70,6 +70,15 @@ class FirmwareSyncTests(unittest.TestCase):
                 repo = sync.REPOS[index]
                 image, = sync.select_images(repo, [release(repo, "0.2.0", name)])
                 self.assertEqual(image.filename, expected)
+
+    def test_guition_v050_board(self):
+        repo = sync.REPOS[0]
+        name = "v0.5.0_guition-esp32s31_merged.bin"
+        image, = sync.select_images(repo, [release(repo, "v0.5.0", name)])
+        self.assertEqual(image.filename, name)
+        self.assertEqual(image.board.slug, "guition-esp32s31")
+        self.assertEqual(image.board.model, "晶彩开发板 · ESP32-S31（7寸屏）")
+        self.assertEqual(sync.BY_NAME["esp32s31"], image.board)
 
     def test_archive_recovery_and_reuse(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -83,8 +92,12 @@ class FirmwareSyncTests(unittest.TestCase):
             entry = dict(version="xmini-c3-v3-app-v0.1.0 · xiaotai-esp32（测试版）", status="published", sha256=DIGEST, bin_url="./firmware/" + name)
             board = dict(slug="xmini-c3-v3", chip="ESP32-C3", platform="esp32", releases=[entry])
             (root / "boards.json").write_text(json.dumps(dict(boards=[board])))
-            with self.assertRaisesRegex(ValueError, "没有匹配"):
-                sync.sync(root, lambda repo: [])
+            original = (root / "boards.json").read_bytes()
+            other = release(sync.REPOS[0], "v1.0.0", "v1.0.0_qiming-esp32p4_merged.bin")
+            with patch.object(sync, "fetch", lambda url, consume: consume(BytesIO(DATA))):
+                with self.assertRaisesRegex(ValueError, "找不到通过校验的本地归档"):
+                    sync.publish(root, lambda repo: [other] if repo == sync.REPOS[0] else [])
+            self.assertEqual((root / "boards.json").read_bytes(), original)
             file.write_bytes(DATA)
             snapshot = sync.sync(root, lambda repo: [])
             row, = json.loads(snapshot.read_text())["boards"]
@@ -101,30 +114,53 @@ class FirmwareSyncTests(unittest.TestCase):
             file.unlink()
             self.assertEqual(sync.sync(root, lambda repo: []), snapshot)
 
-    def test_downloads_only_the_latest_published_release(self):
+    def test_publishes_new_board_into_legacy_catalog(self):
+        repo = sync.REPOS[0]
+        item = release(repo, "v1.2.3", "v1.2.3_qiming-esp32p4_merged.bin")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sync, "fetch", lambda url, consume: consume(BytesIO(DATA))):
+            root = Path(tmp)
+            path = root / "boards.json"
+            old = dict(slug="szpi-s3", model="旧板型", chip="ESP32-S3", releases=[])
+            path.write_text(json.dumps({"boards": [old]}))
+            sync.publish(root, lambda source: [item] if source == repo else [])
+            catalog = json.loads(path.read_text())
+            self.assertEqual([row["platform"] for row in catalog["platforms"]], ["esp32"])
+            self.assertEqual([row["slug"] for row in catalog["boards"]], ["lckfb-esp32s3", "qiming-esp32p4"])
+
+    def test_publishes_the_latest_two_formal_releases(self):
         repo = sync.REPOS[0]
         def make(tag, date):
             return release(repo, tag, f"{tag}_szpi-s3_idf6.0_merged.bin", date=date)
 
         latest = make("v0.4.0", "2026-11-20")
         releases = [dict(make("v0.6.0", "2026-11-24"), draft=True),
-                    make("v0.3.1", "2026-11-19"), latest,
+                    make("v0.3.1", "2026-11-19"), make("v0.2.0", "2026-11-18"), latest,
                     dict(make("v0.5.0", "2026-11-23"), prerelease=True)]
         def fetch(url, consume):
             consume(BytesIO(DATA))
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(sync, "fetch", side_effect=fetch) as network:
             root = Path(tmp)
-            (root / "boards.json").write_text(json.dumps({"boards": []}))
+            (root / "boards.json").write_text(json.dumps({"platforms": [{"platform": "esp32", "platform_name": "ESP32"}], "boards": []}))
             releases_for = lambda source: releases if source == repo else []
             snapshot = sync.sync(root, releases_for)
             board, = json.loads(snapshot.read_text())["boards"]
-            entry, = board["releases"]
+            entry, prior = board["releases"]
+            self.assertEqual(prior["version"], "v0.3.1 · xiaotai-esp32")
             self.assertEqual(entry["source_url"], latest["assets"][0]["browser_download_url"])
-            self.assertEqual(network.call_count, 1)
+            self.assertEqual(network.call_count, 2)
             network.reset_mock()
-            self.assertEqual(sync.sync(root, releases_for), snapshot)
+            sync.publish(root, releases_for)
+            self.assertEqual(json.loads((root / "boards.json").read_text())["boards"], [board])
             network.assert_not_called()
+
+            prior_file = root / prior["bin_url"]
+            releases.append(make("v0.7.0", "2026-11-25"))
+            sync.publish(root, releases_for)
+            updated, = json.loads((root / "boards.json").read_text())["boards"]
+            self.assertEqual([entry["version"] for entry in updated["releases"]],
+                             ["v0.7.0 · xiaotai-esp32", "v0.4.0 · xiaotai-esp32"])
+            self.assertEqual(prior_file.read_bytes(), DATA)
 
     def test_failed_download_preserves_snapshot_and_can_be_retried(self):
         repo = sync.REPOS[0]

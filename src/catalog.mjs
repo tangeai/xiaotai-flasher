@@ -13,6 +13,19 @@ export function canonicalBoardSlug(slug) {
   return slug === 'm5stack-cores3-lite-ili9342c' ? 'm5stack-cores3-lite' : slug;
 }
 
+const previousSlugs = new Map([
+  ['m5stack-cores3-lite', 'm5stack-esp32s3-cores3-lite'],
+  ['waveshare-esp32p4-touch-lcd-43c-v10', 'waveshare-p4-4.3'],
+  ['waveshare-p4-rev3', 'waveshare-p4-3.5'],
+  ['wt99p461-s1-1v1', 'qiming-esp32p4'],
+  ['xmini-c3-v3', 'xmini-esp32c3'],
+  ['mz28-ai-ppd-v12', 'sibo-esp32c3'],
+]);
+
+export function boardLinkSlug(slug) {
+  return previousSlugs.get(canonicalBoardSlug(slug)) ?? slug;
+}
+
 function linkedURL(raw, base) {
   let url;
   if (typeof raw === 'string' && raw.trim()) {
