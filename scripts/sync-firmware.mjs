@@ -172,6 +172,7 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
   try {
     const jobs = new Map();
     for (const repo of repos) {
+      console.log('正在检查 Release：' + repo);
       for (const image of selectImages(repo, await releasesFor(repo, false))) {
         if (jobs.has(image.filename)) continue;
         const { asset, board } = image;
@@ -193,6 +194,7 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
         jobs.set(image.filename, { image: { ...image, url, bytes: asset.size, sha256 }, old });
       }
     }
+    console.log(`正在核对 ${jobs.size} 个固件的大小和 SHA-256…`);
     const queue = jobs.values();
     async function worker() {
       for (const { image, old } of queue) await mirror(image, old, firmware, stage);

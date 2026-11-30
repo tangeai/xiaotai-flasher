@@ -44,5 +44,5 @@ for (let i = 0; i < 15; i++) {
   } catch {}
   await setTimeout(300);
 }
-throw new Error('同步服务未就绪，请检查 127.0.0.1:9100 的占用情况和 journalctl -u xiaotai-firmware-sync');
+throw new Error('同步服务未就绪，请检查 127.0.0.1:9100 的占用情况、/var/log/xiaotai-firmware-sync.log 和 systemctl status xiaotai-firmware-sync');
 NODE

@@ -22,14 +22,17 @@ export function syncMiddleware() {
     if (req.headers['x-firmware-sync'] !== '1') return reply(403, {});
     if (!job || (job.state !== 'running' && (job.state === 'failed' || Date.now() - finishedAt >= 60000))) {
       job = { id: randomUUID(), state: 'running' };
+      console.log(`[${new Date().toISOString()}] 开始同步 ${job.id}`);
       const args = [script, '--catalog-dir', catalogDir];
       const child = process.env.DEPLOY_LOCK
         ? spawn('flock', ['-n', process.env.DEPLOY_LOCK, process.execPath, ...args], { stdio: 'inherit' })
         : spawn(process.execPath, args, { stdio: 'inherit' });
       child.on('error', console.error);
-      child.once('close', code => {
+      child.once('close', (code, signal) => {
         job.state = code === 0 ? 'done' : 'failed';
         finishedAt = Date.now();
+        const result = code === 0 ? '同步完成' : `同步失败（${signal ?? '退出码 ' + code}）`;
+        console.log(`[${new Date(finishedAt).toISOString()}] ${result} ${job.id}`);
       });
     }
     reply(job.state === 'running' ? 202 : 200, job);
