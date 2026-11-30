@@ -14,17 +14,20 @@ node --input-type=module - "$repo/deploy/$service" "$stage/$service" "$root" <<'
 import { readFileSync, writeFileSync } from 'node:fs';
 const [source, target, root] = process.argv.slice(2);
 const quote = value => JSON.stringify(value.replaceAll('%', '%%'));
+if (/[\r\n\0]/.test(root)) throw new Error('部署路径不能包含换行或空字符');
 const unit = readFileSync(source, 'utf8').split('\n').map(line => {
   const pos = line.indexOf('=');
   const key = line.slice(0, pos);
-  if (['Environment', 'WorkingDirectory', 'ReadWritePaths'].includes(key)) {
-    return key + '=' + quote(line.slice(pos + 1).replace('/opt/xiaotai-flasher', () => root));
-  }
+  const value = line.slice(pos + 1).replace('/opt/xiaotai-flasher', () => root);
+  // systemd reads WorkingDirectory as one literal path, including interior spaces.
+  if (key === 'WorkingDirectory') return key + '=' + value.replaceAll('%', '%%');
+  if (key === 'Environment' || key === 'ReadWritePaths') return key + '=' + quote(value);
   if (key === 'ExecStart') return 'ExecStart=' + quote(process.execPath) + ' scripts/firmware-sync-server.mjs';
   return line;
 }).join('\n');
 writeFileSync(target, unit);
 NODE
+systemd-analyze verify "$stage/$service"
 if ! cmp -s "$stage/$service" "/etc/systemd/system/$service"; then
   install -m 0644 "$stage/$service" "/etc/systemd/system/$service"
 fi
