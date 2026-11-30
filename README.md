@@ -79,21 +79,19 @@ ESP32 完整 BIN 写入前会检查启动镜像、分区表及对应芯片的应
 
 默认从 `./board-catalog/boards.json` 读取固件。通过安装脚本部署后，修改部署根目录下的 `boards-source.json` 并执行 `update`。独立静态托管时，可直接修改站点中的 `boards-source.json`。
 
-本地按板型命名规则同步三个仓库的 Release，可运行 `python3 scripts/sync_firmware.py`。详见[本地固件目录同步规则](docs/firmware-sync.md)。
+本地按板型命名规则同步三个仓库的 Release，可运行 `npm run sync:firmware`。详见[本地固件目录同步规则](docs/firmware-sync.md)。
 
 ### 帮助中的固件同步入口
 
 运行 `npm run dev` 或 `npm run preview` 后，打开右上角「常见问题」，点击「不是最新固件？」。工作台在后台同步三个仓库最近两个正式 Release，完成后自动刷新版本列表。关闭帮助窗口可以继续操作。
 
-生产部署使用 Nginx 片段中的 `/web-flasher/api/firmware-sync` 路由和仓库附带的 systemd 服务。服务器需要 Python 3 和 Node.js。在默认部署路径下运行以下命令，并确保部署根目录的 `boards-source.json` 指向 `./board-catalog/boards.json`。修改该配置后执行部署脚本的 `update` 并重新加载 Nginx 路由。
+生产服务器使用 Node.js。配置站内目录 `./board-catalog/boards.json` 或 `/web-flasher/board-catalog/boards.json` 后，运行以下命令快进更新仓库、构建并发布前端、安装或重启同步服务，并检查本机 API。脚本需要 root 权限。
 
 ```bash
-id xiaotai-sync || sudo useradd --system --no-create-home xiaotai-sync
-sudo chown -R xiaotai-sync /opt/xiaotai-flasher/board-catalog
-sudo install -m 0644 deploy/xiaotai-firmware-sync.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now xiaotai-firmware-sync
+sudo /opt/xiaotai-flasher/deploy-prod.sh update
 ```
+
+首次启用或从旧静态站点升级，按下文「配置 Nginx」加载新版路由片段，将 `/web-flasher/api/firmware-sync` 转发至 `127.0.0.1:9100/api/firmware-sync`。用 `curl -fsS https://xiaotai.chat/web-flasher/api/firmware-sync` 验证公网响应，首次启动时为 `{"state":"idle"}`。使用旧版部署脚本时，首次升级请先在源码目录运行 `git pull --ff-only` 和 `sudo bash scripts/install.sh`。
 
 服务复用发布锁，多个页面的并发点击共用一个任务。服务日志可通过 `journalctl -u xiaotai-firmware-sync` 查看。使用独立静态托管时，需自行提供同源同步接口。外部目录由其维护者发布。
 
@@ -157,7 +155,7 @@ node scripts/generate-boards.mjs --output-dir ./releases/board-catalog
 
 ## 安装和部署
 
-目标服务器需要 Linux、Bash、Git、Node.js（20.x 至少 20.19，或 22.12 及以上）、Python 3、npm、tar、`flock` 和 Nginx。服务器需要能访问 GitHub、Release 下载地址和 npm 依赖源。以下用 `/opt/xiaotai-flasher` 作为部署目录，网址为 `https://xiaotai.chat/web-flasher/`。已登录 `root` 时可省略 `sudo`。
+目标服务器需要 Linux、Bash、Git、Node.js（20.x 至少 20.19，或 22.12 及以上）、systemd、npm、tar、`flock` 和 Nginx。服务器需要能访问 GitHub、Release 下载地址和 npm 依赖源。以下用 `/opt/xiaotai-flasher` 作为部署目录，网址为 `https://xiaotai.chat/web-flasher/`。已登录 `root` 时可省略 `sudo`。
 
 ### 1. 安装工作台和固件目录
 

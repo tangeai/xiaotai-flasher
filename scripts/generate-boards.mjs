@@ -88,7 +88,7 @@ async function readMetadata(url) {
 
 const api = (path) => readMetadata(apiRoot + path);
 
-async function listReleases(repository, includePrerelease) {
+export async function listReleases(repository, includePrerelease) {
   const releases = [];
   for (let page = 1; ; page += 1) {
     const { data, headers } = await api(
@@ -351,7 +351,7 @@ function assemble(entries) {
   return { catalog: { boards: catalog }, images: [...images.values()] };
 }
 
-async function validCachedImage(path, image) {
+export async function validCachedImage(path, image) {
   const file = await stat(path).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
   });
@@ -436,7 +436,7 @@ async function transferAsset(asset, label, temporary) {
   }
 }
 
-async function mirrorImage(image, destination, temporary) {
+export async function mirrorImage(image, destination, temporary) {
   if (await validCachedImage(destination, image)) return;
   await transferAsset(image, image.filename, temporary);
   try {

@@ -5,7 +5,7 @@ usage() {
   cat <<'HELP'
 用法: deploy-prod.sh <命令>
 
-  update        快进拉取、构建并发布
+  update        快进拉取、构建并发布工作台，更新 Node.js 同步服务
   catalog       从 GitHub Releases 同步 ESP32、BK7258 和利尔达 Lite、Pro，可加 --include-prerelease
   status        查看当前发布、源码提交、板卡目录和可用版本
   rollback 版本  切换到 status 列出的指定版本
@@ -59,7 +59,7 @@ if [[ "$command" == catalog ]]; then
   shift
   umask 022
   if [[ $# -eq 0 ]]; then
-    exec python3 "$repo/scripts/sync_firmware.py" --catalog-dir "$root/board-catalog"
+    exec node "$repo/scripts/sync-firmware.mjs" --catalog-dir "$root/board-catalog"
   fi
   exec node "$repo/scripts/generate-boards.mjs" --output-dir "$root/board-catalog" "$@"
 fi
@@ -99,6 +99,16 @@ if (typeof boards_url !== 'string' || !boards_url.trim()) throw new Error('请�
 process.stdout.write(boards_url);
 NODE
 )"
+
+update_sync_service() {
+  case "$boards_url" in
+    ./board-catalog/boards.json|board-catalog/boards.json|/web-flasher/board-catalog/boards.json)
+      bash "$repo/scripts/install-sync-service.sh" "$root"
+      ;;
+  esac
+}
+
+update_sync_service
 
 if [[ "${FORCE_UPDATE:-0}" != 1 ]]; then
   if node "$publisher" matches "$site" "$commit" "$boards_url"; then

@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
-const script = fileURLToPath(new URL('./sync_firmware.py', import.meta.url));
+const script = fileURLToPath(new URL('./sync-firmware.mjs', import.meta.url));
 export const catalogDir = resolve(process.env.CATALOG_DIR || fileURLToPath(new URL('../board-catalog', import.meta.url)));
 
 export function syncMiddleware() {
@@ -13,7 +13,7 @@ export function syncMiddleware() {
   return (req, res, next) => {
     if (req.url?.split('?')[0] !== '/api/firmware-sync') return next();
     function reply(code, body) {
-      res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Firmware-Sync-Service': 'xiaotai-flasher' });
       res.end(JSON.stringify(body));
     }
     if (req.method === 'GET') return reply(200, job ?? { state: 'idle' });
@@ -24,8 +24,8 @@ export function syncMiddleware() {
       job = { id: randomUUID(), state: 'running' };
       const args = [script, '--catalog-dir', catalogDir];
       const child = process.env.DEPLOY_LOCK
-        ? spawn('flock', ['-n', process.env.DEPLOY_LOCK, 'python3', ...args], { stdio: 'inherit' })
-        : spawn('python3', args, { stdio: 'inherit' });
+        ? spawn('flock', ['-n', process.env.DEPLOY_LOCK, process.execPath, ...args], { stdio: 'inherit' })
+        : spawn(process.execPath, args, { stdio: 'inherit' });
       child.on('error', console.error);
       child.once('close', code => {
         job.state = code === 0 ? 'done' : 'failed';
@@ -40,5 +40,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const handler = syncMiddleware();
   createServer((req, res) => handler(req, res, () => {
     res.writeHead(404).end();
-  })).listen(18743, '127.0.0.1');
+  })).on('error', error => {
+    console.error(error.code === 'EADDRINUSE' ? '同步服务启动失败：127.0.0.1:9100 已被占用。' : error);
+    process.exitCode = 1;
+  }).listen(9100, '127.0.0.1');
 }

@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { publishFirmware, selectImages } from '../scripts/sync-firmware.mjs';
+
+const repo = 'tangeai/xiaotai-esp32';
+const data = Buffer.from('firmware');
+const sha256 = createHash('sha256').update(data).digest('hex');
+
+function release(tag, names, day, repository = repo) {
+  return {
+    tag_name: tag, published_at: '2026-11-' + day, assets: names.map(name => ({
+      name, state: 'uploaded', size: data.length, digest: 'sha256:' + sha256,
+      browser_download_url: 'https://github.com/' + repository + '/releases/download/' + tag + '/' + name,
+    })),
+  };
+}
+
+test('selects modern, historical and dated images using model aliases and the highest IDF build', () => {
+  const full = 'xiaotai-cores3-lite-v1.2.3-full-16MB.bin';
+  const cases = [
+    ['v1.2.3_waveshare-p4-rev3_idf6.10_merged.bin', 'v1.2.3_waveshare-esp32p4-3.5_merged.bin'],
+    [full, 'v1.2.3_m5stack-esp32s3-cores3-lite_merged.bin'],
+    ['v0.4.0_szpi-s3_idf6.0_merged.bin', 'v0.4.0_lckfb-esp32s3_merged.bin'],
+    ['v0.4.0_wt99p461-s1-1v1_idf6.0_merged.bin', 'v0.4.0_qiming-esp32p4_merged.bin'],
+    ['xiaotai-xmini-c3-v3-app-v0.1.0-full-16MB.bin', 'v0.1.0_xmini-esp32c3_merged.bin'],
+    ['xiaotai-mz28-1.0.0-full-8MB.bin', 'v1.0.0_sibo-esp32c3_merged.bin'],
+    ['v0.5.0_eps32s31_merged.bin', 'v0.5.0_guition-esp32s31_merged.bin'],
+  ];
+  const r = release('v1.2.3', [...cases.map(([name]) => name), 'unknown.bin',
+    'v1.2.3_waveshare-p4-rev3_idf6.9_merged.bin', 'xiaotai-cores3-lite-v1.2.3-idf5.5-full-16MB.bin'], '20');
+  r.body = '| M5 | 6.0.3 | `' + full + '` |';
+  assert.deepEqual([...selectImages(repo, [r])].map(i => [i.asset.name, i.filename]), cases);
+  const lierda = 'tangeai/xiaotai-lierda';
+  const dated = release('0.2.0', ['2026_10_11_21_26_44_pro.binpkg', 'v0.1.0-lierda-ec718hm-pro.binpkg'], '20', lierda);
+  assert.deepEqual([...selectImages(lierda, [dated])].map(i => i.filename),
+    ['v0.2.0_lierda-ec718pm-pro.binpkg', 'v0.1.0_lierda-ec718hm-pro.binpkg']);
+});
+
+async function fixture(t, boards = []) {
+  const dir = await mkdtemp(join(tmpdir(), 'firmware-sync-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, 'board-catalog');
+  await mkdir(root);
+  const live = join(root, 'boards.json');
+  await writeFile(live, JSON.stringify({ boards }));
+  return { root, dir, live, read: async () => JSON.parse(await readFile(live, 'utf8')) };
+}
+
+test('publishes two stable releases, reuses snapshots and keeps older firmware files', async t => {
+  const { root, live, read } = await fixture(t, [{ slug: 'szpi-s3', chip: 'ESP32-S3', releases: [] }]);
+  const make = (tag, day) => release(tag, [tag + '_qiming-esp32p4_merged.bin'], day);
+  const releases = [make('v1.0.0', '10'), make('v1.1.0', '12'), { ...make('v8.0.0', '19'), draft: true },
+    { ...make('v9.0.0', '20'), prerelease: true }];
+  let downloads = 0;
+  t.mock.method(globalThis, 'fetch', async () => { downloads++; return new Response(data); });
+  const sync = () => publishFirmware(root, async source => source === repo ? releases : []);
+  const first = await sync();
+  assert.equal(await sync(), first);
+  assert.equal(downloads, 2);
+  assert.deepEqual((await read()).platforms.map(p => p.platform), ['esp32']);
+  releases.push(make('v1.2.0', '15'));
+  const next = await sync();
+  assert.notEqual(next, first);
+  const board = (await read()).boards.find(b => b.slug === 'qiming-esp32p4');
+  assert.deepEqual(board.releases.map(r => r.version), ['v1.2.0 · xiaotai-esp32', 'v1.1.0 · xiaotai-esp32']);
+  assert.equal(board.releases[0].recommended, true);
+  assert.deepEqual(await readFile(join(root, 'firmware/v1.0.0_qiming-esp32p4_merged.bin')), data);
+  const current = await readFile(live);
+  await writeFile(join(root, board.releases[0].bin_url), 'broken');
+  await assert.rejects(sync(), /同名/);
+  assert.deepEqual(await readFile(live), current);
+});
+
+test('failed verification preserves the catalog and a retry publishes validated bytes', async t => {
+  const { root, live } = await fixture(t);
+  const before = await readFile(live);
+  const name = 'v1.0.0_qiming-esp32p4_merged.bin';
+  const releases = async source => source === repo ? [release('v1.0.0', [name], '10')] : [];
+  let bytes = Buffer.alloc(data.length);
+  t.mock.method(globalThis, 'fetch', async () => new Response(bytes));
+  await assert.rejects(publishFirmware(root, releases), /SHA/);
+  assert.deepEqual(await readFile(live), before);
+  assert.deepEqual(await readdir(join(root, 'firmware')), []);
+  bytes = data;
+  await publishFirmware(root, releases);
+  assert.deepEqual(await readFile(join(root, 'firmware', name)), data);
+});
+
+test('recovers archived C3 images and rejects missing previously published files', async t => {
+  const name = 'xiaotai-mz28-1.0.0-full-8MB.bin';
+  const { root, dir, read, live } = await fixture(t, [{ slug: 'mz28', chip: 'ESP32-C3', releases: [
+    { status: 'published', sha256, version: 'v1.0.0 · xiaotai-esp32', bin_url: './firmware/' + name },
+  ] }]);
+  const archive = join(dir, 'releases/backup/firmware');
+  await mkdir(archive, { recursive: true });
+  const original = join(archive, name);
+  await writeFile(original, data);
+  const sync = () => publishFirmware(root, async () => []);
+  const snap = await sync();
+  const [entry] = (await read()).boards[0].releases;
+  assert.match(entry.source_url, /releases\/download\/v1\.0\.0\/xiaotai-mz28/);
+  await unlink(join(root, entry.bin_url));
+  assert.equal(await sync(), snap);
+  await unlink(original);
+  await unlink(join(root, entry.bin_url));
+  const before = await readFile(live);
+  await assert.rejects(sync(), /本地归档/);
+  assert.deepEqual(await readFile(live), before);
+});

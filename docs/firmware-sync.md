@@ -1,12 +1,12 @@
 # 本地固件目录同步规则
 
-需要 Python 3.8 或更新版本和项目要求的 Node.js。在仓库根目录运行以下命令。
+需要项目要求的 Node.js。在仓库根目录运行以下命令。
 
 ```bash
-python3 scripts/sync_firmware.py
+npm run sync:firmware
 ```
 
-Windows 可用 `py -3 scripts/sync_firmware.py`。指定其他已有目录时，使用 `--catalog-dir /path/to/board-catalog`。项目内也可运行 `npm run sync:firmware`。如果 GitHub API 达到匿名访问限额，可通过环境变量 `GITHUB_TOKEN` 提供令牌。
+指定其他目录时运行 `npm run sync:firmware -- --catalog-dir /path/to/board-catalog`。如果 GitHub API 达到匿名访问限额，可通过环境变量 `GITHUB_TOKEN` 提供令牌。
 
 **换机器或清理目录前，请保留以下文件。**
 
@@ -30,10 +30,10 @@ Windows 可用 `py -3 scripts/sync_firmware.py`。指定其他已有目录时，
 | 用新快照作输入，再删除 C3 的本地 BIN | 按 `source_url` 中的原文件名找到备份，校验后恢复到 `bin_url` 指定的位置。 |
 | 模拟下载截断或摘要错误 | 保留上一份快照，未完成的文件不会出现在 `firmware/`。修复下载源后，重跑同一命令即可。 |
 
-在仓库根目录可运行离线回归测试，覆盖版本筛选、旧名映射、缓存复用、归档恢复和下载失败重试。本次 8 项测试全部通过。
+在仓库根目录可运行离线回归测试，覆盖版本筛选、旧名映射、缓存复用、归档恢复和下载失败重试。
 
 ```bash
-python3 -B test/test_sync_firmware.py
+node --test test/sync-firmware.test.mjs
 ```
 
 ## 选择 Release 和附件
