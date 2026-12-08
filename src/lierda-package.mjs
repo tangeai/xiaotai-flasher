@@ -74,7 +74,22 @@ const ec718pm = Object.freeze({
 const pmLiteLarge = Object.freeze({
   ...ec718pm, app: Object.freeze({ ...liteApplication, ...pmLargeLayout }),
 });
-const pmLiteProfiles = [ec718pm, pmLiteLarge];
+
+// The F6D_D base shipped on 2026-12-07 relocates APP by shrinking AP.
+// Its first BL and CP samples match OpenKit, but their full images differ.
+const pmLiteRelocated = Object.freeze({
+  ...ec718pm,
+  baseImages: [
+    { ...ec718pmBaseImages[0], digest: 'f87ed9e375617e65852472c1e59e24adaafb9add621aac8c6bc9f34eedeabc46' },
+    { ...ec718pmBaseImages[1], capacity: 0x1bc000,
+      digest: '1c8994588966deafb3051cfe1b05744c68b30e924fbd65f7d06a254526c7e602',
+      sampleSha: '446e95c0cb25ce66d2c6f699998aa444faa16cffef7cf195841821962f4a68e9' },
+    { ...ec718pmBaseImages[2], digest: 'b05bf21880c028fd1d2fb36b2fbc7fb9200a8b525873aca581adbc151c4cd753' },
+  ],
+  app: Object.freeze({ ...liteApplication, address: 0x292000, fsStart: 0x35d000, fsSize: 0x87000 }),
+  eraseRanges: lierdaEraseRanges.slice(0, 2),
+  preservedRanges: [lierdaPreservedRanges[0], lierdaPreservedRanges[1], { start: 0x3f1000, end: flashSize }],
+});
 
 function hmProfile(sdkVersion, baseImages, address, fsStart, fsSize) {
   const size = 0x800000;
@@ -103,9 +118,8 @@ const hm171 = hmProfile('1.7.1', [
   ec718hmBaseImages[2],
 ], 0x2ad000, 0x561000, 0x276000);
 
-// A BL/AP fingerprint selects one shared PM base or a particular HM SDK.
-// The PM boards share the same base images.
-const bootProfiles = [ec718pm, hm170, hm171];
+// A BL/AP fingerprint identifies the PM base revision or the HM SDK.
+const bootProfiles = [ec718pm, pmLiteRelocated, hm170, hm171];
 
 // Two 4 KiB sectors, each holding a 272-byte USB image header padded with FF.
 // The BL and AP headers use controls=4, baud=0 and the full image hashes above.
@@ -126,13 +140,42 @@ export async function validateHmBootHeaders(bytes, profile) {
 
 // Canonical 272-byte BL and AP headers for the verified F6D_D base. Unused
 // sector padding is outside the headers and stays untouched by an APP update.
-export async function validatePmProBootHeaders(internal) {
-  const bl = await lierdaSha256(internal.subarray(0, 272));
-  const ap = await lierdaSha256(internal.subarray(0x1000, 0x1000 + 272));
-  if (bl !== 'e95cf80e5ed327a4ad0c6b0ea4a04f0a886d68307c88614e82dcf017781a81da'
-      || ap !== '0d0669b1d726effdd4b0685195efaccdbf322580778354cc8dffad3f8a3e6480') {
+const pmBootHeaderDigests = new Map([
+  [ec718pmBaseImages, {
+    bl: 'e95cf80e5ed327a4ad0c6b0ea4a04f0a886d68307c88614e82dcf017781a81da',
+    ap: '0d0669b1d726effdd4b0685195efaccdbf322580778354cc8dffad3f8a3e6480',
+    pages: '309fc4c024852b8a5f5d60658c7313fc5405e403245bf800b384cf4ba9b8bc8d',
+  }],
+  [pmLiteRelocated.baseImages, {
+    bl: '1aa7b5de267a03683ff7bdd31485d01989220255f0b4634b15120a3d6683736c',
+    ap: 'feb6cf1c4232ead4d6a8cb3cf54adbb610e84608beb5bd5b43c05561092961ba',
+    pages: '3b4eedd8d2ec06b3809bc801581e23f34107fd44c730b333d943197c74b65e33',
+  }],
+]);
+
+async function matchesPmBootHeaders(bytes, expected) {
+  return await lierdaSha256(bytes.subarray(0, 272)) === expected.bl
+    && await lierdaSha256(bytes.subarray(0x1000, 0x1000 + 272)) === expected.ap;
+}
+
+export async function validatePmProBootHeaders(internal, profile = pmProBundle) {
+  const expected = pmBootHeaderDigests.get(profile.baseImages);
+  if (!expected || !await matchesPmBootHeaders(internal, expected)) {
     throw new LocalizedError('设备启动头与已验证的 PM Pro 底包不匹配。');
   }
+}
+
+// Reinstall regenerates both 4 KiB sectors. On the source device only the
+// 272-byte headers are used by the bootloader; unused padding may differ.
+export async function validateReinstallBootHeaders(bytes, profile, { source = false } = {}) {
+  if (profile.chip === 'EC718HM') return validateHmBootHeaders(bytes, profile);
+  const expected = pmBootHeaderDigests.get(profile.baseImages);
+  if (expected && bytes instanceof Uint8Array && bytes.length >= 0x2000) {
+    if (source) {
+      if (await matchesPmBootHeaders(bytes, expected)) return true;
+    } else if (await lierdaSha256(bytes.subarray(0, 0x2000)) === expected.pages) return true;
+  }
+  throw new LocalizedError('设备启动头与已验证的 PM 底包不匹配。');
 }
 
 // The PM Pro distribution bundle includes internal firmware and an external
@@ -158,6 +201,17 @@ const pmProBundle = Object.freeze({
     { start: pmProExternalFs.address, end: pmProExternalFs.address + pmProExternalFs.capacity }],
 });
 const hardwareProfiles = [...bootProfiles, pmLiteLarge, pmProBundle];
+// Profiles of the same board, base and APP/FS boundary have stable identity.
+// The two PM products can use identical addresses on either base.
+const pmLayouts = new Map([
+  [ec718pmBaseImages, {
+    lite: new Map([[liteApplication.fsStart, ec718pm], [pmLargeLayout.fsStart, pmLiteLarge]]),
+    'pro-pm': new Map([[pmLargeLayout.fsStart, pmProBundle]]),
+  }],
+  [pmLiteRelocated.baseImages, {
+    lite: new Map([[pmLiteRelocated.app.fsStart, pmLiteRelocated]]), 'pro-pm': new Map(),
+  }],
+]);
 
 export function getLierdaHardwareProfile(model, sdkVersion) {
   const hardware = hardwareProfiles.find((candidate) => candidate.model === model
@@ -180,19 +234,39 @@ const hmReinstallPreservedRanges = Object.freeze([
   Object.freeze({ start: 0x7e4000, end: 0x800000 }),
 ]);
 
-export function getLierdaFlashPlan(deviceProfile, packageProfile) {
-  if (deviceProfile === pmProBundle && packageProfile === pmProBundle) {
-    // The base images are identical and verified before writing. Erase only the
-    // internal app partition here; SPI1 is addressed separately by its writer.
-    return { mode: 'pm-pro', eraseRanges: pmProBundle.eraseRanges, preservedRanges: pmProBundle.preservedRanges };
-  }
-  if (!hardwareProfiles.includes(deviceProfile) || !hardwareProfiles.includes(packageProfile)
+const pmReinstallEraseRanges = [{ start: 0, end: 0x2000 }, ...pmLiteRelocated.eraseRanges];
+export const pmReinstallPreservedRanges = Object.freeze([
+  Object.freeze({ start: 0x2000, end: 0x3000 }), ...pmLiteRelocated.preservedRanges.slice(1),
+]);
+
+export function getLierdaFlashPlan(deviceProfile, packageProfile, { legacyFullReinstall = false } = {}) {
+  const supported = profile => hardwareProfiles.includes(profile)
+    || ((profile?.model === 'lite' || profile?.model === 'pro-pm')
+      && pmLayouts.get(profile.baseImages)?.[profile.model].get(profile.app?.fsStart) === profile);
+  if (!supported(deviceProfile) || !supported(packageProfile)
       || deviceProfile.model !== packageProfile.model) {
     throw new LocalizedError('应用镜像类型与所选利尔达板型不匹配。');
   }
-  if (deviceProfile === packageProfile || deviceProfile.model === 'lite') {
-    return { mode: deviceProfile.applicationOnly ? 'app' : 'full',
-      eraseRanges: deviceProfile.eraseRanges, preservedRanges: deviceProfile.preservedRanges };
+  const sameLayout = deviceProfile === packageProfile;
+  const originalLiteLayouts = [ec718pm, pmLiteLarge];
+  if ((sameLayout && deviceProfile.model !== 'lite')
+      || (originalLiteLayouts.includes(deviceProfile) && originalLiteLayouts.includes(packageProfile))) {
+    const { eraseRanges, preservedRanges } = deviceProfile;
+    if (deviceProfile.model === 'pro-pm') return { mode: 'pm-pro', eraseRanges, preservedRanges };
+    return { mode: deviceProfile.applicationOnly ? 'app' : 'full', eraseRanges, preservedRanges };
+  }
+  if (deviceProfile.chip === 'EC718PM') {
+    if (deviceProfile.baseImages === packageProfile.baseImages
+        && !(legacyFullReinstall && deviceProfile.model === 'pro-pm')) {
+      const { address, fsStart, fsSize } = packageProfile.app;
+      const end = sameLayout ? fsStart : fsStart + fsSize;
+      return {
+        ...(sameLayout ? { mode: 'app' } : { mode: 'reinstall', appOnly: true }),
+        eraseRanges: [{ start: address, end }],
+        preservedRanges: [{ start: 0, end: address }, { start: end, end: deviceProfile.size }],
+      };
+    }
+    return { mode: 'reinstall', eraseRanges: pmReinstallEraseRanges, preservedRanges: pmReinstallPreservedRanges };
   }
   if ((deviceProfile === hm170 && packageProfile === hm171)
       || (deviceProfile === hm171 && packageProfile === hm170)) {
@@ -254,13 +328,42 @@ export function matchesLierdaApplicationLayout(data, { fsStart, fsSize }) {
   return view.getUint32(16, true) === fsStart && view.getUint32(20, true) === fsSize;
 }
 
-// The larger PM layout is used by both Lite AI and Pro. The model hint must
-// come from the installed application, independent of the firmware selection.
+// Both supported F6D_D bases place user-reserved data and FOTA immediately
+// after 0x3e4000. Only the APP/FS boundary within that area is configurable.
+export function getPmApplicationLayout(base, header) {
+  if (!pmLayouts.has(base?.baseImages) || !(header instanceof Uint8Array)
+      || header.length < 24 || hexBytes(header.subarray(0, 4)) !== '61707030') return undefined;
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const fsStart = view.getUint32(16, true);
+  const fsSize = view.getUint32(20, true);
+  const address = base.baseImages === ec718pmBaseImages ? liteApplication.address : pmLiteRelocated.app.address;
+  if (fsStart <= address || fsSize === 0 || fsStart % 0x1000 !== 0
+      || fsSize % 0x1000 !== 0 || fsStart + fsSize !== 0x3e4000) return undefined;
+  return { address, capacity: fsStart - address, fsStart, fsSize };
+}
+
+function pmProfile(base, layout, model) {
+  const layouts = pmLayouts.get(base.baseImages)[model];
+  if (!layouts.has(layout.fsStart)) {
+    const pro = model === 'pro-pm';
+    const family = pro ? pmProBundle : pmLiteRelocated;
+    const { address, fsStart } = layout;
+    layouts.set(fsStart, Object.freeze({ ...family, baseImages: base.baseImages,
+      app: Object.freeze({ ...family.app, ...layout }),
+      eraseRanges: pro ? [{ start: address, end: fsStart }] : family.eraseRanges,
+      preservedRanges: pro ? [{ start: 0, end: address }, { start: fsStart, end: flashSize }] : family.preservedRanges,
+    }));
+  }
+  return layouts.get(layout.fsStart);
+}
+
+// Both PM products can use the same layout, including the original compact one.
+// Require the installed application's verified product identity on every layout.
 export function matchLierdaDeviceLayout(base, header, appModel) {
-  if (base !== ec718pm) return matchesLierdaApplicationLayout(header, base.app) ? base : undefined;
-  const candidates = [...pmLiteProfiles, pmProBundle].filter(profile =>
-    matchesLierdaApplicationLayout(header, profile.app) && (!appModel || profile.model === appModel));
-  return candidates.length === 1 ? candidates[0] : undefined;
+  if (base.chip !== 'EC718PM') return matchesLierdaApplicationLayout(header, base.app) ? base : undefined;
+  const layout = getPmApplicationLayout(base, header);
+  if (!layout) return undefined;
+  if (appModel === 'lite' || appModel === 'pro-pm') return pmProfile(base, layout, appModel);
 }
 
 async function checkApplication(data, hardware, name) {
@@ -273,7 +376,7 @@ async function checkApplication(data, hardware, name) {
   if (!matchesLierdaApplicationLayout(data, profile)) {
     throw new LocalizedError('应用镜像标识或文件系统布局与所选型号分区不匹配。');
   }
-  if (hardware.chip === 'EC718PM' && profile.fsStart === pmLargeLayout.fsStart) {
+  if (hardware.chip === 'EC718PM') {
     const reported = await readPmApplicationModel(data, profile, (offset, length) => {
       const relative = offset - profile.address;
       return data.subarray(relative, relative + length);
@@ -325,11 +428,11 @@ export async function parseLierdaPackage(input, { model, stage, filename, sha256
       && (typeof expectedSha !== 'string' || sha256 !== expectedSha.toLowerCase())) {
     throw new LocalizedError('固件包 SHA-256 与公布的摘要不一致。');
   }
-  // The full BL digest identifies the proposed HM layout. Every image is
-  // then hashed and checked against that layout before a plan is returned.
-  let profile = model === 'pro-f9'
-    && readString(bytes, offset + 80, offset + 144).toLowerCase() === hm171.baseImages[0].digest
-    ? hm171 : boardProfile;
+  // The descriptor selects a candidate base. The actual BL, AP and CP bytes
+  // must each match that base before the package can be used.
+  const blSha = readString(bytes, offset + 80, offset + 144).toLowerCase();
+  let profile = bootProfiles.find(candidate => candidate.chip === boardProfile.chip && candidate.baseImages[0].digest === blSha)
+    ?? boardProfile;
   const specs = [...profile.baseImages, { role: 'APP', id: 0x464c5849 }];
   if (pmPro) specs.push(pmProExternalFs);
   const images = [];
@@ -338,17 +441,20 @@ export async function parseLierdaPackage(input, { model, stage, filename, sha256
     if (start > bytes.length) throw new LocalizedError(localizedMessage('@0 镜像头越界。', image.role));
     const name = readString(bytes, offset, offset + 64);
     const capacity = view.getUint32(offset + 68, true);
-    if (image.role === 'APP' && model === 'lite') {
-      // Both layouts share the three validated base images. Check the APP
-      // capacity against its embedded FS bounds and product name below.
-      profile = pmLiteProfiles.find(candidate => candidate.app.capacity === capacity) ?? boardProfile;
+    const length = view.getUint32(offset + 76, true);
+    const end = start + length;
+    const data = bytes.subarray(start, end);
+    if (image.role === 'APP' && boardProfile.chip === 'EC718PM') {
+      const layout = getPmApplicationLayout(profile, data);
+      if (!layout || layout.capacity !== capacity) {
+        throw new LocalizedError('应用镜像标识或文件系统布局与所选型号分区不匹配。');
+      }
+      profile = pmProfile(profile, layout, model);
     }
     const spec = image.role === 'APP' ? { ...image, ...profile.app } : image;
     const external = spec === pmProExternalFs;
     const address = view.getUint32(offset + 64, true) - (external ? 0 : flashBase);
     const recordedOffset = view.getUint32(offset + 72, true);
-    const length = view.getUint32(offset + 76, true);
-    const end = start + length;
     const allowedRanges = profile.storageRanges ??
       (profile.applicationOnly && spec.role !== 'APP' ? profile.preservedRanges : profile.eraseRanges);
     const insideRange = allowedRanges.some(({ start, end }) =>
@@ -358,7 +464,6 @@ export async function parseLierdaPackage(input, { model, stage, filename, sha256
         || ((spec.digest || external) && (name !== spec.name || length !== capacity))) {
       throw new LocalizedError(localizedMessage('@0 镜像地址、容量或位置与利尔达分区不匹配。', spec.role));
     }
-    const data = bytes.subarray(start, end);
     if (spec.role === 'APP') await checkApplication(data, profile, name);
     if (external && readString(bytes, offset + 336, start) !== 'EFID01') {
       throw new LocalizedError('NT26F6D0 Pro 的 ext_lfs 镜像必须指定 SPI1 外置 Flash（EFID01）。');

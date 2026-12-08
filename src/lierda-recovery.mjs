@@ -19,7 +19,9 @@ export async function readLierdaFlashIdentity(io) {
 function validRecord(record, identity) {
   return record?.version === 1 && record.identity === identity && digestPattern.test(identity)
     && ['external', 'internal', 'verified'].includes(record.stage)
-    && (record.fsDigest === undefined || (record.stage !== 'external'
+    && (record.reinstall === undefined || record.reinstall === true)
+    && (record.appOnly === undefined || (record.reinstall && record.appOnly === true))
+    && (record.fsDigest === undefined || (!record.reinstall && record.stage !== 'external'
       && typeof record.fsDigest === 'string' && digestPattern.test(record.fsDigest)))
     && digestPattern.test(record.packageSha) && digestPattern.test(record.digest)
     && backupNamePattern.test(record.name);
@@ -28,7 +30,8 @@ function validRecord(record, identity) {
 function sameRecord(a, b) {
   if (!a || !b) return a === b;
   return a.identity === b.identity && a.packageSha === b.packageSha && a.digest === b.digest
-    && a.name === b.name && a.stage === b.stage && a.fsDigest === b.fsDigest;
+    && a.name === b.name && a.stage === b.stage && a.fsDigest === b.fsDigest
+    && a.reinstall === b.reinstall && a.appOnly === b.appOnly;
 }
 
 async function directory() {

@@ -123,16 +123,35 @@ export function LierdaFirmwarePicker({ board, boardPicker, releases, release, se
 
 export function LierdaFlashSummary({ firmware }) {
   const profile = firmware.targetDevice.lierdaProfile;
-  const { mode, eraseRanges } = firmware.writePlan;
+  const { mode, appOnly, eraseRanges } = firmware.writePlan;
+  const pmPro = profile.model === 'pro-pm';
+  const sourceLabel = firmware.targetDevice.lierdaRecoverySource
+    ? '迁移前分区（原始备份）'
+    : '设备当前分区（内部 Flash 偏移）';
+  const reinstallMessage = appOnly
+    ? '将写入 APP 并清空应用文件系统。设备绑定、设置及内部文件将丢失。保留并校验其他内部分区。'
+    : '将重装底包和 APP，清空应用文件系统。设备绑定、设置及内部文件将丢失。保留并校验出厂数据及校准区。';
   const offset = (value) => '0x' + value.toString(16).padStart(6, '0').toUpperCase();
   return (
     <dl className="flash-summary">
       <div><dt>{t('目标芯片')}</dt><dd>{firmware.chip}</dd></div>
       <div><dt>{t('目标开发板')}</dt><dd>{t(firmware.boardModel)}</dd></div>
       <div><dt>{t('固件包')}</dt><dd>{firmware.filename}</dd></div>
-      <div><dt>{t('写入前备份')}</dt><dd>{mode === 'pm-pro'
+      <div><dt>{t('写入前备份')}</dt><dd>{pmPro
         ? t('内部 Flash 4 MiB 和 SPI1 外置 Flash 4 MiB，按此顺序保存。')
         : t('全部内部 Flash（@0 MiB）', profile.size / 0x100000)}</dd></div>
+      {profile.chip === 'EC718PM' && mode === 'reinstall' && [
+        [sourceLabel, profile.app],
+        ['固件目标分区（内部 Flash 偏移）', firmware.targetProfile.app],
+      ].map(([label, app]) => (
+        <div key={label}>
+          <dt>{t(label)}</dt>
+          <dd>
+            <div>APP <code>{offset(app.address)}–{offset(app.address + app.capacity - 1)}</code></div>
+            <div>{t('文件系统')} <code>{offset(app.fsStart)}–{offset(app.fsStart + app.fsSize - 1)}</code></div>
+          </dd>
+        </div>
+      ))}
       <div>
         <dt>{t('擦除范围（内部 Flash 偏移）')}</dt>
         <dd>{eraseRanges.map(({ start, end }) => (
@@ -143,10 +162,14 @@ export function LierdaFlashSummary({ firmware }) {
         <dt>{t('写入范围')}</dt>
         <dd>
           {mode === 'reinstall'
-            ? t('将重装底包和 APP，清空应用文件系统。设备绑定、设置及内部文件将丢失。保留并校验出厂数据及校准区。')
+            ? t(reinstallMessage)
             : mode === 'pm-pro' ? t('更新语音应用，保留其他内部分区。整片覆盖并校验 4 MiB 外置 Flash，原有外置文件将被替换。')
             : mode === 'app' ? t('APP 应用区，保留其余分区。')
             : t('BL、AP、CP 和 APP。可能清除绑定、设置和内部文件。')}
+          {pmPro && mode === 'reinstall' && <div>{t('将整片覆盖并校验 4 MiB SPI1 外置 Flash，原有界面资源和外置文件将被替换。')}</div>}
+          {profile.model === 'lite' && mode === 'reinstall' && !appOnly && (
+            <div>{t('跨底包重装中断后，可能需要使用利尔达原厂工具恢复。')}</div>
+          )}
         </dd>
       </div>
     </dl>

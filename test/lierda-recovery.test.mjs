@@ -5,7 +5,7 @@ import { connectLierda } from '../src/lierda.mjs';
 import { getLierdaHardwareProfile } from '../src/lierda-package.mjs';
 import { persistLierdaFlashBackup } from '../src/lierda-workflow.mjs';
 import { pmProRecoveryStore, readLierdaFlashIdentity } from '../src/lierda-recovery.mjs';
-import { makePmFixture, simulateHmFlash } from './fixtures/lierda-hm.mjs';
+import { makePmFixture, pmProFixtureProfile, simulateHmFlash } from './fixtures/lierda-hm.mjs';
 import { downloadPort, lpcWire, useSyntheticAgent } from './fixtures/lierda-port.mjs';
 
 function originStorage(t) {
@@ -56,8 +56,197 @@ function setup(t, uid = Buffer.from('21c5951cdb97a084', 'hex')) {
     flash.markBackupSaved();
     return backup;
   };
-  return { ...board, files, uid, flash, reconnect, saveBackup };
+  return { ...board, files, uid, flash, reconnect, saveBackup, pins };
 }
+
+for (const [stage, imageId] of [['before BL', 0x4f424d49], ['before APP', 0x464c5849]]) {
+  test('PM Pro recovers an interrupted partition migration ' + stage, async t => {
+    const { files, pins, uid, flash, memory, external, reconnect, saveBackup } = setup(t);
+    const target = pmProFixtureProfile('December', true);
+    const next = makePmFixture(target, pins);
+    const identity = createHash('sha256').update(uid).digest('hex');
+    const original = Buffer.concat([memory, external]);
+    const first = await reconnect();
+    const reply = flash.reply;
+    flash.reply = frame => {
+      if (frame[2] === 0x4c && frame[0] === 0x42 && frame.readUInt32LE(8) === imageId) {
+        flash.reply = reply;
+        throw new Error('Power loss before programming ' + stage);
+      }
+      return reply(frame);
+    };
+    await assert.rejects(first.writeLierda(next.firmware, { saveBackup, allowReinstall: true }), /Power loss/);
+    await first.close();
+    assert.ok(external.equals(next.resource), 'SPI1 was written before the internal migration');
+    assert.ok(memory.subarray(target.app.address, target.app.address + 24).every(byte => byte === 0xff));
+    const journal = await pmProRecoveryStore.find(identity);
+    assert.equal(journal.stage, 'internal');
+    assert.equal(journal.reinstall, true);
+    const saved = files.get(journal.name);
+    assert.ok(original.equals(new Uint8Array(await saved.arrayBuffer())));
+    async function checkBlocked() {
+      const fresh = await reconnect();
+      try {
+        assert.equal(fresh.lierdaModel, null);
+        await assert.rejects(fresh.writeLierda(next.firmware, { allowReinstall: true, saveBackup: assert.fail }));
+      } finally { await fresh.close(); }
+    }
+    uid[0] ^= 1;
+    await checkBlocked();
+    uid[0] ^= 1;
+    memory[0x3ff088] ^= 1;
+    await checkBlocked();
+    memory[0x3ff088] ^= 1;
+    const resumed = await reconnect();
+    t.after(() => resumed.close());
+    assert.equal(resumed.lierdaModel, 'pro-pm', resumed.lierdaCompatibilityIssue);
+    assert.equal(resumed.lierdaRecoveryPackageSha, journal.packageSha);
+    const other = Buffer.from(next.firmware.bytes);
+    other[50] ^= 1;
+    await assert.rejects(resumed.writeLierda({ ...next.firmware, bytes: other, sha256: undefined },
+      { allowReinstall: true, saveBackup: assert.fail }), /上次中断的固件/);
+    const result = await resumed.writeLierda(next.firmware, { allowReinstall: true, saveBackup: assert.fail });
+    assert.deepEqual(result.verifiedImages.map(x => x.role), ['EXT', 'BL', 'AP', 'CP', 'APP']);
+    assert.equal(result.backupHash, journal.digest);
+    assert.equal(await pmProRecoveryStore.find(identity), null);
+    assert.equal(files.get(journal.name), saved);
+    assert.ok(next.memory.subarray(0, 0x2000).equals(memory.subarray(0, 0x2000)));
+    assert.ok(next.app.equals(memory.subarray(target.app.address, target.app.address + next.app.length)));
+    assert.ok(external.equals(next.resource));
+    assert.ok(original.subarray(0x3f1000, 0x400000).equals(memory.subarray(0x3f1000, 0x400000)));
+    await resumed.reset();
+  });
+}
+
+for (const interruption of ['during boot erase', 'after boot rewrite', 'during app-only erase', 'with marked APP-only scope and damaged boot']) {
+  test('PM Pro resolves a recorded same-base migration ' + interruption, async t => {
+    const { files, pins, uid, flash, memory, external, reconnect, saveBackup } = setup(t);
+    const target = pmProFixtureProfile('OpenKit', true);
+    const next = makePmFixture(target, pins);
+    const identity = createHash('sha256').update(uid).digest('hex');
+    const original = Buffer.concat([memory, external]);
+    const digest = createHash('sha256').update(original).digest('hex');
+    const backup = await saveBackup(original, digest);
+    const saved = files.get(backup.name);
+    const packageSha = createHash('sha256').update(next.firmware.bytes).digest('hex');
+    const markedAppOnly = interruption === 'with marked APP-only scope and damaged boot';
+    await pmProRecoveryStore.replace(identity, null, {
+      version: 1, identity, stage: 'internal', name: backup.name, digest, packageSha, reinstall: true,
+      ...(markedAppOnly ? { appOnly: true } : {}),
+    });
+    next.resource.copy(external);
+    if (interruption === 'during boot erase' || markedAppOnly) {
+      // Both boot pages and the first BL sector are already erased.
+      memory.fill(0xff, 0, 0x2000);
+      memory.fill(0xff, 0x3000, 0x4000);
+    } else if (interruption === 'after boot rewrite') {
+      // The base is intact again, while the old erase left the hibernation,
+      // APP, filesystem and raw user areas blank before APP was rewritten.
+      memory.fill(0xff, 0x28e000, 0x3f1000);
+    } else {
+      memory.fill(0xff, target.app.address, target.app.address + 0x1000);
+    }
+    const afterInterruption = Buffer.from(memory);
+    const resumed = await reconnect();
+    t.after(() => resumed.close());
+    assert.equal(resumed.lierdaModel, 'pro-pm', resumed.lierdaCompatibilityIssue);
+    assert.equal(resumed.lierdaRecoveryPackageSha, packageSha);
+    const options = { saveBackup: assert.fail, allowReinstall: true };
+    const other = Buffer.from(next.firmware.bytes);
+    other[50] ^= 1;
+    await assert.rejects(resumed.writeLierda({ ...next.firmware, bytes: other, sha256: undefined }, options),
+      /上次中断的固件/);
+    assert.deepEqual(flash.erased, []);
+    assert.deepEqual(flash.externalWritten, []);
+    if (markedAppOnly) {
+      assert.equal(resumed.lierdaLegacyFullReinstall, false);
+      await assert.rejects(resumed.writeLierda(next.firmware, options), /底包|启动头|保留区/);
+      assert.deepEqual(flash.erased, []);
+      assert.deepEqual(flash.written, []);
+      assert.deepEqual(flash.externalWritten, []);
+      assert.equal((await pmProRecoveryStore.find(identity)).appOnly, true);
+      return;
+    }
+    const result = await resumed.writeLierda(next.firmware, options);
+    const appOnly = interruption !== 'during boot erase';
+    assert.deepEqual(result.verifiedImages.map(image => image.role),
+      appOnly ? ['EXT', 'APP'] : ['EXT', 'BL', 'AP', 'CP', 'APP']);
+    assert.equal(result.backupHash, digest);
+    assert.equal(await pmProRecoveryStore.find(identity), null);
+    assert.equal(files.get(backup.name), saved);
+    assert.ok(next.app.equals(memory.subarray(target.app.address, target.app.address + next.app.length)));
+    assert.ok(external.equals(next.resource));
+    for (const [start, end] of [[0x2000, 0x3000], [0x19000, 0x1e000], [0x3f1000, 0x400000]]) {
+      assert.ok(memory.subarray(start, end).equals(original.subarray(start, end)));
+    }
+    if (appOnly) {
+      assert.ok(flash.erased.every(offset => offset >= target.app.address && offset < 0x3e4000));
+      assert.ok(memory.subarray(0, target.app.address).equals(afterInterruption.subarray(0, target.app.address)));
+      assert.ok(memory.subarray(0x3e4000).equals(afterInterruption.subarray(0x3e4000)));
+    }
+    await resumed.reset();
+  });
+}
+
+test('a completed PM Pro migration with an uncleared journal preserves new user files and hibernation data', async t => {
+  const { files, pins, uid, flash, memory, external, reconnect, saveBackup } = setup(t);
+  const target = pmProFixtureProfile('December', true);
+  const next = makePmFixture(target, pins);
+  const identity = createHash('sha256').update(uid).digest('hex');
+  const original = Buffer.concat([memory, external]);
+  const replace = pmProRecoveryStore.replace.bind(pmProRecoveryStore);
+  let cleanupFails = true;
+  t.mock.method(pmProRecoveryStore, 'replace', async (id, before, after) => {
+    if (cleanupFails && (!after || after.stage === 'verified')) throw new Error('Storage unavailable');
+    await replace(id, before, after);
+  });
+  const first = await reconnect();
+  const completed = await first.writeLierda(next.firmware, { saveBackup, allowReinstall: true });
+  await first.reset();
+  await first.close();
+  const journal = await pmProRecoveryStore.find(identity);
+  assert.equal(journal.stage, 'internal');
+  assert.equal(journal.reinstall, true);
+  const originalFile = files.get(journal.name);
+  assert.ok(original.equals(new Uint8Array(await originalFile.arrayBuffer())));
+
+  const newFile = Buffer.from('user settings after reboot');
+  const userOffset = target.app.fsStart + 0x2100;
+  newFile.copy(memory, userOffset);
+  // The firmware also writes outside AppFS when it hibernates.
+  const hibernationOffset = 0x27a000;
+  memory[hibernationOffset] = 0x46;
+  const writeCounts = () => [flash.erased.length, flash.written.length, flash.externalWritten.length];
+  const counts = writeCounts();
+  const reply = flash.reply;
+  flash.reply = frame => {
+    if (frame[2] === 0x4c && (frame[0] === 0x10 || frame[0] === 0x42 ||
+        (frame[0] === 0xe0 && frame.readUInt32LE(8) === 0x142))) throw new Error('Write attempted during retry');
+    return reply(frame);
+  };
+  const options = { saveBackup: assert.fail, allowReinstall: true };
+  for (const [bytes, offset] of [[external, external.length - 1], [memory, target.app.address + 0x4000]]) {
+    bytes[offset] ^= 1;
+    const damaged = await reconnect();
+    try {
+      await assert.rejects(damaged.writeLierda(next.firmware, options), 'damaged target must not pass verification');
+      await assert.rejects(damaged.reset(), /请先完成/);
+    } finally { await damaged.close(); }
+    bytes[offset] ^= 1;
+    assert.deepEqual(await pmProRecoveryStore.find(identity), journal);
+  }
+  cleanupFails = false;
+  const intact = await reconnect();
+  t.after(() => intact.close());
+  const checked = await intact.writeLierda(next.firmware, options);
+  assert.deepEqual(checked, completed);
+  assert.deepEqual(writeCounts(), counts);
+  assert.ok(newFile.equals(memory.subarray(userOffset, userOffset + newFile.length)));
+  assert.equal(memory[hibernationOffset], 0x46);
+  assert.equal(await pmProRecoveryStore.find(identity), null);
+  assert.equal(files.get(journal.name), originalFile);
+  assert.equal(files.size, 1);
+});
 
 test('PM Pro recovery survives a closed page, binds the exact device, original backup and package', async t => {
   const { files, uid, flash, reconnect, saveBackup, firmware, memory, external, resource } = setup(t);
@@ -306,6 +495,56 @@ test('an identified Pro with no usable UID keeps its original backup and only re
   assert.equal(files.size, 1);
 });
 
+test('PM Pro cannot start a cross-base reinstall without a usable Flash UID', async t => {
+  const { files, flash, memory, external, pins, reconnect } = setup(t, Buffer.alloc(8, 0xff));
+  const original = Buffer.concat([memory, external]);
+  const target = makePmFixture(pmProFixtureProfile('December'), pins);
+  const session = await reconnect();
+  t.after(() => session.close());
+  assert.equal(session.lierdaModel, 'pro-pm');
+  await assert.rejects(session.writeLierda(target.firmware, {
+    saveBackup: () => assert.fail('A rebuild without a persistent identity must stop before creating a backup'),
+    allowReinstall: true,
+  }),
+    /唯一标识|续刷记录/);
+  assert.deepEqual(flash.erased, []);
+  assert.deepEqual(flash.written, []);
+  assert.deepEqual(flash.externalWritten, []);
+  assert.ok(original.equals(Buffer.concat([memory, external])));
+  assert.equal(files.size, 0);
+});
+
+test('PM Pro cross-base reinstall writes nothing if its initial journal cannot be saved', async t => {
+  const { files, uid, flash, memory, external, pins, reconnect, saveBackup } = setup(t);
+  const identity = createHash('sha256').update(uid).digest('hex');
+  const original = Buffer.concat([memory, external]);
+  const target = makePmFixture(pmProFixtureProfile('December'), pins);
+  const replace = pmProRecoveryStore.replace.bind(pmProRecoveryStore);
+  let canSaveRecord = false;
+  t.mock.method(pmProRecoveryStore, 'replace', async (id, before, after) => {
+    if (!canSaveRecord && after?.stage === 'external') throw new Error('Journal storage unavailable');
+    await replace(id, before, after);
+  });
+  const session = await reconnect();
+  t.after(() => session.close());
+  await assert.rejects(session.writeLierda(target.firmware, { saveBackup, allowReinstall: true }),
+    /Journal storage unavailable/);
+  assert.ok(session.canRetry);
+  assert.equal(await pmProRecoveryStore.find(identity), null);
+  assert.deepEqual(flash.erased, []);
+  assert.deepEqual(flash.written, []);
+  assert.deepEqual(flash.externalWritten, []);
+  assert.ok(original.equals(Buffer.concat([memory, external])));
+  assert.equal(files.size, 1);
+  const [backup] = files.values();
+  assert.ok(original.equals(new Uint8Array(await backup.arrayBuffer())));
+
+  canSaveRecord = true;
+  const result = await session.writeLierda(target.firmware, { saveBackup, allowReinstall: true });
+  assert.deepEqual(result.verifiedImages.map(image => image.role), ['EXT', 'BL', 'AP', 'CP', 'APP']);
+  assert.equal(await pmProRecoveryStore.find(identity), null);
+});
+
 test('an intact Pro cannot fall back if any device has a pending journal or its valid ID disappears', async t => {
   const { files, flash, uid, reconnect, firmware, saveBackup } = setup(t);
   const session = await reconnect();
@@ -413,4 +652,50 @@ test('cleanup failure permits reset; a complete PM Pro is rechecked without an e
   assert.notEqual(pending.packageSha, original.packageSha);
   assert.ok(files.has(original.name));
   assert.deepEqual(counts(), written);
+});
+
+test('a partial PM Pro APP on the compact Lite partition resumes only as the original Pro', async t => {
+  const { pins, flash, memory, reconnect, saveBackup } = setup(t);
+  const pro = getLierdaHardwareProfile('pro-pm');
+  const installed = Buffer.from(memory);
+  const { fsStart, fsSize, capacity } = getLierdaHardwareProfile('lite').app;
+  const compact = { ...pro, app: { ...pro.app, fsStart, fsSize, capacity } };
+  const next = makePmFixture(compact, pins);
+  const first = await reconnect();
+  const reply = flash.reply;
+  flash.reply = frame => {
+    if (frame[2] === 0x4c && frame[0] === 0x42 && frame.readUInt32LE(8) === 0x464c5849) {
+      // Model the first APP sector surviving a power loss before its product identity.
+      next.app.copy(memory, compact.app.address, 0, 0x1000);
+      flash.reply = reply;
+      throw new Error('Power loss in the first APP block');
+    }
+    return reply(frame);
+  };
+  await assert.rejects(first.writeLierda(next.firmware, { saveBackup, allowReinstall: true }), /Power loss/);
+  await first.close();
+  assert.equal(memory.readUInt32LE(compact.app.address + 16), fsStart);
+  assert.equal(memory[compact.app.address + 0x3000], 0xff);
+  const writes = () => [flash.erased.length, flash.written.length, flash.externalWritten.length];
+  const before = writes();
+  const fresh = await connectLierda(downloadPort(null, { flash }), { recovery: { hasPending: async () => false } });
+  try {
+    assert.equal(fresh.lierdaModel, null, 'a new origin cannot infer Lite from a partial compact Pro APP');
+    await assert.rejects(fresh.writeLierda(next.firmware, { allowReinstall: true, saveBackup: assert.fail }));
+    assert.deepEqual(writes(), before);
+  } finally { await fresh.close(); }
+  const resumed = await reconnect();
+  t.after(() => resumed.close());
+  assert.equal(resumed.lierdaModel, 'pro-pm', resumed.lierdaCompatibilityIssue);
+  assert.ok(resumed.lierdaRecoveryPackageSha);
+  const lite = makePmFixture(getLierdaHardwareProfile('lite'), pins);
+  await assert.rejects(resumed.writeLierda(lite.firmware, { saveBackup: assert.fail }), /板型不匹配/);
+  const result = await resumed.writeLierda(next.firmware, { allowReinstall: true, saveBackup: assert.fail });
+  assert.deepEqual(result.verifiedImages.map(image => image.role), ['EXT', 'APP']);
+  const fsEnd = fsStart + fsSize;
+  assert.ok(flash.erased.length > 0);
+  assert.ok(flash.erased.every(offset => offset >= compact.app.address && offset < fsEnd));
+  assert.ok(installed.subarray(0, compact.app.address).equals(memory.subarray(0, compact.app.address)));
+  assert.ok(installed.subarray(fsEnd).equals(memory.subarray(fsEnd)));
+  assert.ok(memory.subarray(fsStart, fsEnd).every(byte => byte === 0xff));
 });

@@ -5,7 +5,7 @@ import { downloadPort, useSyntheticAgent } from './fixtures/lierda-port.mjs';
 import { connectLierda } from '../src/lierda.mjs';
 import { getLierdaFlashPlan, getLierdaHardwareProfile, matchLierdaDeviceLayout } from '../src/lierda-package.mjs';
 import { parseLierdaBaudrate, USB_BAUD } from '../src/lierda-serial.mjs';
-import { makeHmFixture, makePmFixture, populatePmSdkEntry, simulateHmFlash } from './fixtures/lierda-hm.mjs';
+import { decemberPmBase, makeHmFixture, makePmFixture, pmProFixtureProfile, populatePmSdkEntry, simulateHmFlash } from './fixtures/lierda-hm.mjs';
 
 function deferred() {
   let resolve;
@@ -520,6 +520,124 @@ for (const direction of ['from shared', 'to shared']) {
   });
 }
 
+for (const direction of ['old to December', 'December to old', 'December to December', 'new APP/FS boundary']) {
+  test('PM Lite partition compatibility: ' + direction, async t => {
+    const old = getLierdaHardwareProfile('lite');
+    const december = decemberPmBase();
+    const source = direction === 'old to December' ? old : december;
+    let target = direction === 'December to old' ? old : december;
+    if (direction === 'new APP/FS boundary') {
+      target = { ...december, app: { ...december.app, fsStart: 0x36d000, fsSize: 0x77000, capacity: 0xdb000 } };
+    }
+    const migration = direction !== 'December to December';
+    const replaceBase = source.baseImages !== target.baseImages;
+    const pins = new Map();
+    const installed = makePmFixture(source, pins);
+    const next = makePmFixture(target, pins);
+    installed.memory[0x158] = 0x12; // Factory page padding is not part of the 272-byte source header.
+    const before = Buffer.from(installed.memory);
+    const flash = simulateHmFlash(installed.memory);
+    const port = downloadPort(null, { flash });
+    useSyntheticAgent(t, pins);
+    const session = await connectLierda(port, { model: 'pro-pm' });
+    t.after(() => session.close());
+    assert.equal(session.lierdaModel, 'lite', session.lierdaCompatibilityIssue);
+    assert.equal(session.lierdaProfile.app.address, source.app.address);
+    if (migration) {
+      await assert.rejects(session.writeLierda(next.firmware, { saveBackup: assert.fail }), /确认/);
+      assert.deepEqual(flash.erased, []);
+    } else {
+      installed.memory[0x1020] ^= 1;
+      await assert.rejects(session.writeLierda(next.firmware, { saveBackup: assert.fail }), /启动头/);
+      assert.deepEqual(flash.erased, []);
+      installed.memory[0x1020] ^= 1;
+    }
+    const result = await session.writeLierda(next.firmware, {
+      allowReinstall: migration, saveBackup: saveFlashBackup(flash, before),
+    });
+    assert.deepEqual(result.verifiedImages.map(image => image.role), replaceBase ? ['BL', 'AP', 'CP', 'APP'] : ['APP']);
+    assert.ok(next.app.equals(installed.memory.subarray(target.app.address, target.app.address + next.app.length)));
+    if (migration) {
+      assert.ok(installed.memory.subarray(target.app.fsStart, target.app.fsStart + target.app.fsSize).every(byte => byte === 0xff));
+      for (const [a, b] of [[0x2000, 0x3000], [0x19000, 0x1e000], [0x3f1000, 0x400000]]) {
+        assert.ok(before.subarray(a, b).equals(installed.memory.subarray(a, b)), 'factory data and calibration preserved');
+        assert.ok(!flash.erased.some(offset => offset >= a && offset < b));
+      }
+    }
+    if (replaceBase) {
+      assert.ok(next.memory.subarray(0, 0x2000).equals(installed.memory.subarray(0, 0x2000)));
+    } else {
+      const end = migration ? target.app.fsStart + target.app.fsSize : target.app.fsStart;
+      const expected = Buffer.from(before);
+      expected.fill(0xff, target.app.address, end);
+      next.app.copy(expected, target.app.address);
+      assert.ok(installed.memory.equals(expected), 'change only the APP or the APP and its filesystem');
+      assert.equal(flash.erased.length, (end - target.app.address) / 0x1000);
+      assert.ok(flash.erased.every(offset => offset >= target.app.address && offset < end));
+    }
+    assert.ok(!port.commands.includes(0xe0) && !port.commands.includes(0x24), 'no external flash operation');
+    await session.close();
+    port.residentRomReply = Buffer.from([0x2b, 0x02, 0xd3, 0xee]);
+    const again = await connectLierda(port, { model: 'pro-pm' });
+    t.after(() => again.close());
+    assert.equal(again.lierdaModel, 'lite', again.lierdaCompatibilityIssue);
+    assert.equal(again.lierdaProfile.app.address, target.app.address);
+    assert.equal(again.lierdaProfile.app.fsStart, target.app.fsStart);
+    assert.equal(again.lierdaProfile.app.fsSize, target.app.fsSize);
+  });
+}
+
+test('December Lite rejects a conflicting installed identity, unsafe FS boundary and unknown AP', async t => {
+  const profile = decemberPmBase();
+  const pins = new Map();
+  const installed = makePmFixture(profile, pins);
+  useSyntheticAgent(t, pins);
+  for (const [model, damage] of [
+    ['pro-pm', memory => populatePmSdkEntry(memory, profile.app.address, 'pro-pm', profile.app.address)],
+    [null, memory => memory.writeUInt32LE(0x98000, profile.app.address + 20)], // FS overlaps factory data.
+    [null, memory => { memory[0xbe00e] ^= 1; }],
+  ]) {
+    const memory = Buffer.from(installed.memory);
+    damage(memory);
+    const flash = simulateHmFlash(memory);
+    const session = await connectLierda(downloadPort(null, { flash }), { model: 'lite' });
+    try {
+      assert.equal(session.lierdaModel, model);
+      await assert.rejects(session.writeLierda(installed.firmware, { allowReinstall: true, saveBackup: assert.fail }));
+      assert.deepEqual(flash.erased, []);
+    } finally {
+      await session.close();
+    }
+  }
+});
+
+test('PM Lite migration rejects a changed source boot header before erase, and checks target header and factory data before reset', async t => {
+  const pins = new Map();
+  const source = makePmFixture(getLierdaHardwareProfile('lite'), pins);
+  const target = makePmFixture(decemberPmBase(), pins);
+  useSyntheticAgent(t, pins);
+  for (const issue of ['source header', 'target header', 'factory data']) {
+    const memory = Buffer.from(source.memory);
+    if (issue === 'source header') memory[0x1020] ^= 1;
+    const before = Buffer.from(memory);
+    const flash = simulateHmFlash(memory, { onImageWritten(id) {
+      if (id === 0x464c5849) memory[issue === 'target header' ? 0x1000 : 0x3ff000] ^= 1;
+    } });
+    const port = downloadPort(null, { flash });
+    const session = await connectLierda(port);
+    try {
+      await assert.rejects(session.writeLierda(target.firmware, { allowReinstall: true,
+        saveBackup: issue === 'source header' ? assert.fail : saveFlashBackup(flash, before) }), /启动头|回读/);
+      if (issue === 'source header') assert.deepEqual(flash.erased, []);
+      else assert.equal(flash.prepared.length, 4);
+      await assert.rejects(session.reset(), /请先完成/);
+      assert.ok(!port.commands.includes(0xaa));
+    } finally {
+      await session.close();
+    }
+  }
+});
+
 test('HM Pro reopens a running agent and checks SDK and upper internal Flash even with PM selected', async t => {
   const pins = new Map();
   const installed = makeHmFixture('1.7.0', pins);
@@ -568,6 +686,113 @@ test('PM Pro external readback mismatch leaves internal Flash intact and prevent
   assert.ok(memory.equals(before.subarray(0, memory.length)));
   await assert.rejects(session.reset(), /请先完成/);
   assert.ok(!port.commands.includes(0xaa));
+});
+
+for (const [from, fromCustom, to, toCustom] of [
+  ['OpenKit', false, 'December', true],
+  ['December', false, 'OpenKit', true],
+  ['OpenKit', true, 'OpenKit', false],
+  ['December', true, 'December', true],
+]) {
+  const label = (base, custom) => base + (custom ? ' custom' : ' default');
+  test('PM Pro partition compatibility: ' + label(from, fromCustom) + ' to ' + label(to, toCustom), async t => {
+    const pins = new Map();
+    const source = pmProFixtureProfile(from, fromCustom);
+    const target = pmProFixtureProfile(to, toCustom);
+    const installed = makePmFixture(source, pins);
+    const next = makePmFixture(target, pins);
+    const before = Buffer.concat([installed.memory, installed.external]);
+    assert.equal(before.length, 0x800000);
+    useSyntheticAgent(t, pins);
+    const uid = Buffer.from('21c5951cdb97a084', 'hex');
+    const identity = createHash('sha256').update(uid).digest('hex');
+    let record = null;
+    let backup;
+    const recovery = {
+      async hasPending() { return Boolean(record); },
+      async find(id) { assert.equal(id, identity); return record; },
+      async load(entry) { assert.deepEqual(entry, record); return backup; },
+      async replace(id, previous, nextRecord) {
+        assert.equal(id, identity);
+        assert.deepEqual(previous, record);
+        record = nextRecord;
+      },
+    };
+    const flash = simulateHmFlash(installed.memory, { external: installed.external, uid });
+    const port = downloadPort(null, { flash });
+    const session = await connectLierda(port, { model: 'lite', recovery });
+    t.after(() => session.close());
+    assert.equal(session.lierdaModel, 'pro-pm', session.lierdaCompatibilityIssue);
+    assert.equal(session.lierdaProfile.app.fsStart, source.app.fsStart);
+    const replaceBase = from !== to;
+    const reinstall = replaceBase || fromCustom !== toCustom;
+    if (reinstall) {
+      await assert.rejects(session.writeLierda(next.firmware, { saveBackup: assert.fail }), /确认/);
+      assert.deepEqual(flash.erased, []);
+      assert.deepEqual(flash.externalWritten, []);
+    }
+    const result = await session.writeLierda(next.firmware, {
+      allowReinstall: reinstall, async saveBackup(bytes, digest) {
+        await saveFlashBackup(flash, before)(bytes, digest);
+        const name = 'lierda-pro-pm-internal-spi1-20261208091515002-12000000.bin';
+        backup = { bytes, digest, name, location: name, packageSha: createHash('sha256').update(next.firmware.bytes).digest('hex') };
+        return backup;
+      },
+    });
+    assert.equal(record, null, 'completed writes clear their recovery record');
+    const expected = Buffer.from(before.subarray(0, installed.memory.length));
+    if (replaceBase) {
+      assert.deepEqual(result.verifiedImages.map(image => image.role), ['EXT', 'BL', 'AP', 'CP', 'APP']);
+      for (const [start, end] of [[0, 0x2000], [0x3000, 0x19000], [0x1e000, 0x3f1000]]) expected.fill(0xff, start, end);
+      next.memory.copy(expected, 0, 0, 0x2000);
+      for (const { address, capacity } of target.baseImages) next.memory.copy(expected, address, address, address + capacity);
+      for (const [start, end] of [[0x2000, 0x3000], [0x19000, 0x1e000], [0x3f1000, 0x400000]]) {
+        assert.ok(!flash.erased.some(address => start <= address && address < end), 'factory sectors never erased');
+      }
+    } else {
+      assert.deepEqual(result.verifiedImages.map(image => image.role), ['EXT', 'APP']);
+      const end = reinstall ? target.app.fsStart + target.app.fsSize : target.app.fsStart;
+      expected.fill(0xff, target.app.address, end);
+      assert.equal(flash.erased.length, (end - target.app.address) / 0x1000);
+      assert.ok(flash.erased.every(offset => offset >= target.app.address && offset < end));
+    }
+    next.app.copy(expected, target.app.address);
+    assert.ok(installed.memory.equals(expected), 'complete internal Flash matches the target and protected data');
+    assert.ok(installed.external.equals(next.resource), 'complete SPI1 resource image matches');
+    const spiFinish = port.commands.indexOf(0x44);
+    const firstErase = port.commands.indexOf(0x10);
+    assert.ok(spiFinish >= 0 && firstErase > spiFinish);
+    assert.equal(port.commands.slice(spiFinish, firstErase).filter(command => command === 0x24).length, 64,
+      'read all 4 MiB back from SPI1 before the first internal erase');
+    await session.close();
+    const again = await connectLierda(port, { model: 'lite' });
+    t.after(() => again.close());
+    assert.equal(again.lierdaModel, 'pro-pm', again.lierdaCompatibilityIssue);
+    assert.equal(again.lierdaProfile.app.address, target.app.address);
+    assert.equal(again.lierdaProfile.app.fsStart, target.app.fsStart);
+  });
+}
+
+test('same F6D_D and APP/FS boundary cannot cross-flash a registered Lite and a Pro', async t => {
+  const pins = new Map();
+  const pro = pmProFixtureProfile('December', true);
+  const base = decemberPmBase();
+  const lite = { ...base, app: { ...pro.app, name: base.app.name } };
+  const a = makePmFixture(lite, pins);
+  const b = makePmFixture(pro, pins);
+  useSyntheticAgent(t, pins);
+  for (const [installed, wrong] of [[a, b], [b, a]]) {
+    const flash = simulateHmFlash(installed.memory, { external: installed.external });
+    const port = downloadPort(null, { flash });
+    const session = await connectLierda(port, { model: wrong.firmware.model });
+    try {
+      assert.equal(session.lierdaModel, installed.firmware.model);
+      await assert.rejects(session.writeLierda(wrong.firmware, { allowReinstall: true, saveBackup: assert.fail }), /板型不匹配/);
+      assert.deepEqual(flash.erased, []);
+      assert.deepEqual(flash.externalWritten, []);
+      assert.ok(!port.commands.includes(0xe0), 'SPI1 was never configured');
+    } finally { await session.close(); }
+  }
 });
 
 test('PM Pro rejects damaged BL or AP boot headers before accessing external storage', async t => {

@@ -46,9 +46,14 @@ test('distinguishes a corrupt BINPKG header from unsupported extra images', asyn
 });
 
 test('boot fingerprints choose a connected Lierda profile without using a selected model', () => {
-  const lite = matchLierdaBootFingerprint('8984343af1cf62774c257cff67d7dd965753343b3c0bf7b457fe545b2593d963');
+  const pmBoot = '8984343af1cf62774c257cff67d7dd965753343b3c0bf7b457fe545b2593d963';
+  assert.equal(matchLierdaBootFingerprint(pmBoot), undefined);
+  const lite = matchLierdaBootFingerprint(pmBoot, 'e844e093c61cee8c5e1d0e9eee0a907d3aa1ba12d1e9419417e50b8b698d5f2b');
   assert.equal(lite.model, 'lite');
   assert.equal(lite.chip, 'EC718PM');
+  const revised = matchLierdaBootFingerprint(pmBoot, '446e95c0cb25ce66d2c6f699998aa444faa16cffef7cf195841821962f4a68e9');
+  assert.equal(revised.app.address, 0x292000);
+  assert.equal(lite.app.address, 0x2a6000);
   const hmBoot = '87ee2d2b52216763d21d24aea181ae4bc20bec8681e1c3464f3c1c00c77f21dd';
   assert.deepEqual(lierdaBootCandidates(hmBoot).map(p => p.sdkVersion).sort(), ['1.7.0', '1.7.1']);
   assert.equal(matchLierdaBootFingerprint(hmBoot), undefined);
@@ -79,9 +84,9 @@ test('PM Lite and Pro require separate application identity evidence on the shar
   const pro = getLierdaHardwareProfile('pro-pm');
   const compact = Buffer.from('617070305161aa001860aa003861aa000010370000300700', 'hex');
   const shared = Buffer.from('617070304961aa001860aa003061aa0000c03b0000800200', 'hex');
-  assert.equal(matchLierdaDeviceLayout(lite, compact), lite);
+  assert.equal(matchLierdaDeviceLayout(lite, compact), undefined);
   assert.equal(matchLierdaDeviceLayout(lite, compact, 'lite'), lite);
-  assert.equal(matchLierdaDeviceLayout(lite, compact, 'pro-pm'), undefined);
+  assert.equal(matchLierdaDeviceLayout(lite, compact, 'pro-pm').model, 'pro-pm');
   assert.equal(matchLierdaDeviceLayout(lite, shared), undefined);
   assert.equal(matchLierdaDeviceLayout(lite, shared, 'pro-pm'), pro);
   const largeLite = matchLierdaDeviceLayout(lite, shared, 'lite');
@@ -125,7 +130,8 @@ test('four-image Lite packages require matching application name, capacity and f
   }
 
   const options = { model: 'lite', stage: 'app' };
-  for (const [capacity, start, size] of [[0xcb000, 0x371000, 0x73000], [0x116000, 0x3bc000, 0x28000]]) {
+  for (const [capacity, start, size] of [[0xcb000, 0x371000, 0x73000], [0x116000, 0x3bc000, 0x28000],
+    [0xca000, 0x370000, 0x74000]]) {
     const lite = litePackage('TiRTC_Lite_AI_NT26F6D0_device_02', capacity, start, size);
     const plan = await parseLierdaPackage(lite, options);
     assert.equal(plan.profile.model, 'lite');
@@ -136,8 +142,18 @@ test('four-image Lite packages require matching application name, capacity and f
   }
   const wrongProgram = litePackage('TiRTC_Lite_AI_NT26F6D0_device_02', 0x116000, 0x3bc000, 0x28000, 'pro-pm');
   await assert.rejects(parseLierdaPackage(wrongProgram, options), /应用镜像标识/);
+  for (const [capacity, start, size, model] of [
+    [0xcb000, 0x371000, 0x73000, 'pro-pm'], // A registered Pro also conflicts with the legacy Lite layout.
+    [0xca000, 0x370000, 0x74000, 'pro-pm'], // Relabelled Pro image in a Lite container.
+    [0xca000, 0x371000, 0x73000, 'lite'],   // Container and embedded APP disagree.
+    [0xca001, 0x370001, 0x73fff, 'lite'],   // Unaligned boundary.
+    [0xca000, 0x370000, 0x82000, 'lite'],   // Extends into the reserved area.
+  ]) {
+    await assert.rejects(parseLierdaPackage(litePackage('TiRTC_lite_NT26F6D0', capacity, start, size, model), options));
+  }
   const sharedLite = litePackage('TiRTC_Lite_AI_NT26F6D0_device_02', 0x116000, 0x3bc000, 0x28000);
-  for (const [model, bundle] of [['lite', sharedLite], ['pro-pm', Buffer.from(bytes)]]) {
+  const compactLite = litePackage('TiRTC_lite_NT26F6D0', 0xcb000, 0x371000, 0x73000);
+  for (const [model, bundle] of [['lite', compactLite], ['lite', sharedLite], ['pro-pm', Buffer.from(bytes)]]) {
     const app = bundle.subarray(appOffset + 364, end);
     app.write('V1.7.0_unidentified\0', 0x3000);
     bundle.write(hash(app), appOffset + 80);

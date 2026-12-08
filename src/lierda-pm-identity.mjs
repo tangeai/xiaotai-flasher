@@ -66,7 +66,7 @@ async function matchesLegacyTouchApp(readFlash, appStart) {
 // A BINPKG reader can narrow the upper bound to the file's actual APP payload.
 export async function readPmApplicationModel(header, app, readFlash, imageLength = app?.capacity) {
   if (!(header instanceof Uint8Array) || header.length < 24 || !app
-      || app.address !== 0x2a6000 || !Number.isInteger(app.fsStart) || app.fsStart > 0x400000
+      || ![0x2a6000, 0x292000].includes(app.address) || !Number.isInteger(app.fsStart) || app.fsStart > 0x400000
       || app.capacity !== app.fsStart - app.address || !Number.isInteger(imageLength)
       || imageLength < 24 || imageLength > app.capacity) return null;
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
@@ -89,7 +89,7 @@ export async function readPmApplicationModel(header, app, readFlash, imageLength
   const version = String.fromCharCode(...bytes.subarray(0, end));
   // CGMR labels and whitespace belong to the serial protocol, never the C string.
   if (!/^V[0-9]/u.test(version) || version !== version.trim()) return null;
-  if (version === 'V1.7.0_appVai_only' && app.fsStart === 0x3bc000
+  if (version === 'V1.7.0_appVai_only' && app.address === 0x2a6000 && app.fsStart === 0x3bc000
       && address === mappedStart + 0xd318c && imageLength >= 0xd3800
       && await matchesLegacyTouchApp(readFlash, app.address)) return 'pro-pm';
   return classifyPmAppVersion(version);

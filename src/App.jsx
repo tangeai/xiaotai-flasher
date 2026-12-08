@@ -1138,8 +1138,11 @@ export function App() {
           { ...lierdaSelection, selectedRelease: lierdaRelease },
           device.capacity,
         );
-        const writePlan = getLierdaFlashPlan(device.lierdaProfile, lierdaPreflight.profile);
-        ready = { ...firmware, boardModel: localPackage ? targetBoard.name : board.model, targetDevice: device, writePlan, input: lierdaPreflight.input };
+        const writePlan = getLierdaFlashPlan(device.lierdaProfile, lierdaPreflight.profile, {
+          legacyFullReinstall: device.lierdaLegacyFullReinstall,
+        });
+        ready = { ...firmware, boardModel: localPackage ? targetBoard.name : board.model, targetDevice: device,
+          targetProfile: lierdaPreflight.profile, writePlan, input: lierdaPreflight.input };
         readinessMessage = t('固件已就绪。');
       } catch (error) {
         readinessMessage = error.message;

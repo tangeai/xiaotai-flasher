@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { getLierdaHardwareProfile, matchLierdaBootFingerprint } from '../../src/lierda-package.mjs';
 
 const layouts = {
   '1.7.0': { apSize: 0x1dc000, appStart: 0x2c1000, fsStart: 0x575000, fsSize: 0x262000 },
@@ -121,9 +122,26 @@ export function makeHmFixture(version, pinnedHashes) {
   return { layout, memory, firmware, app, bases };
 }
 
-export function populatePmSdkEntry(bytes, start, model) {
+export function decemberPmBase() {
+  return matchLierdaBootFingerprint('8984343af1cf62774c257cff67d7dd965753343b3c0bf7b457fe545b2593d963',
+    '446e95c0cb25ce66d2c6f699998aa444faa16cffef7cf195841821962f4a68e9');
+}
+
+// Four layouts in the shipped PM Pro BINPKGs. Keep these independent of the
+// production layout resolver so a wrong recognized address fails a session test.
+export function pmProFixtureProfile(base, custom = false) {
+  const pro = getLierdaHardwareProfile('pro-pm');
+  const december = base === 'December';
+  const address = december ? 0x292000 : 0x2a6000;
+  const capacity = custom ? 0x106000 : 0x116000;
+  const fsStart = address + capacity;
+  return { ...pro, baseImages: december ? decemberPmBase().baseImages : pro.baseImages,
+    app: { ...pro.app, address, capacity, fsStart, fsSize: 0x3e4000 - fsStart } };
+}
+
+export function populatePmSdkEntry(bytes, start, model, appAddress = 0x2a6000) {
   const relative = model === 'pro-pm' ? 0x148 : 0x150;
-  const base = xip + 0x2a6000;
+  const base = xip + appAddress;
   const version = model === 'pro-pm' ? 'V1.7.0_appVpro_release' : 'V1.7.0_appVlite_ai_1.1.4_20261121';
   const main = Buffer.from('08b500f055f800f047f80548abf0aefa0448abf033fabde8084000f013b800bf0000000000000000', 'hex');
   main.writeUInt32LE(base + 0x3000, 0x20);
@@ -135,9 +153,11 @@ export function populatePmSdkEntry(bytes, start, model) {
 
 export function makePmFixture(profile, pinnedHashes) {
   const memory = Buffer.alloc(profile.size, 0x5b);
-  const bases = profile.baseImages.map(({ name, role, address, capacity, digest, sampleSha }, index) => {
-    const bytes = Buffer.alloc(capacity, 0x41 + index);
+  const bases = profile.baseImages.map(({ name, role, address, capacity, digest, sampleSha }) => {
+    const bytes = Buffer.alloc(capacity, Buffer.from(digest, 'hex'));
     const offset = role === 'BL' ? 0x100 : 0;
+    // Different vendor images can have identical 240-byte handshake samples.
+    bytes.fill(Buffer.from(sampleSha, 'hex'), offset, offset + 240);
     pinnedHashes.set(sha(bytes), digest);
     pinnedHashes.set(sha(bytes.subarray(offset, offset + 240)), sampleSha);
     bytes.copy(memory, address);
@@ -149,7 +169,7 @@ export function makePmFixture(profile, pinnedHashes) {
   app.write('app0');
   app.writeUInt32LE(profile.app.fsStart, 16);
   app.writeUInt32LE(profile.app.fsSize, 20);
-  populatePmSdkEntry(app, 0, profile.model);
+  populatePmSdkEntry(app, 0, profile.model, profile.app.address);
   app.copy(memory, profile.app.address, 0, 0x3080);
   const images = [...bases, { name: profile.app.name, type: 'PKGFLXAPP',
     start: profile.app.address, capacity: profile.app.capacity, bytes: app }];
