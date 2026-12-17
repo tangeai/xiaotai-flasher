@@ -57,9 +57,10 @@ function identify(repo, release, name) {
 
 export function selectImages(repo, releases) {
   const selected = new Map();
-  const latest = releases.filter(r => !r.draft && !r.prerelease)
-    .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at)).slice(0, 2);
-  for (const release of latest) {
+  const counts = new Map();
+  const stable = releases.filter(r => !r.draft && !r.prerelease)
+    .sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at));
+  for (const release of stable) {
     for (const asset of release.assets) {
       if (!/\.bin(?:pkg)?$/i.test(asset.name)) continue;
       const image = identify(repo, release, asset.name);
@@ -73,6 +74,10 @@ export function selectImages(repo, releases) {
         const order = image.idf.localeCompare(prev.idf, 'en', { numeric: true });
         if (!order) throw new Error('同一板型、版本和 IDF 存在多个附件：' + asset.name);
         if (order < 0) continue;
+      } else {
+        const count = counts.get(image.board.slug) ?? 0;
+        if (count >= 2) continue;
+        counts.set(image.board.slug, count + 1);
       }
       selected.set(image.filename, { ...image, asset, tag: release.tag_name });
     }
@@ -115,16 +120,25 @@ async function* archiveFiles(dir, names) {
   }
 }
 
-async function restoreArchive(old, board, directory, stage, live) {
+function releaseRepo(old, board) {
+  if (board.platform === 'lierda') return repos[2];
+  const fromUrl = /^https:\/\/github\.com\/(tangeai\/[^/]+)\//.exec(old.source_url ?? '')?.[1];
+  if (repos.includes(fromUrl)) return fromUrl;
+  const repoName = old.version?.split(' · ')[1]?.replace(/（测试版）$/, '');
+  if (repoName && repos.includes('tangeai/' + repoName)) return 'tangeai/' + repoName;
+  return board.platform === 'bk7258' ? repos[1] : repos[0];
+}
+
+async function restoreArchive(old, board, repo, directory, stage, live) {
   const name = basename(old.bin_url);
-  const identity = identify(repos[0], {}, name);
+  const identity = identify(repo, {}, name);
   if (old.status !== 'published' || identity?.board.slug !== board.slug) return;
   const firmware = join(directory, 'firmware');
   const target = join(firmware, identity.filename);
   const names = new Set([name]);
   if (old.source_url) {
     const original = basename(new URL(old.source_url, 'https://localhost').pathname);
-    if (identify(repos[0], {}, original)?.filename === identity.filename) names.add(original);
+    if (identify(repo, {}, original)?.filename === identity.filename) names.add(original);
   }
   async function* candidates() {
     yield target;
@@ -159,18 +173,21 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
   const source = published ? await readJson(live) : seed;
   const boards = new Map();
   const history = new Map();
+  const previousReleases = new Map();
   for (const old of source.boards) {
     const board = byName.get(old.slug);
     if (!board) { console.warn('跳过未匹配的本地板型 ' + old.slug); continue; }
     if (boards.has(board.slug) || board.chip !== old.chip) throw new Error('板型重复或芯片不一致：' + old.slug);
     boards.set(board.slug, { ...old, platform: old.platform ?? board.platform, slug: board.slug, model: board.model, releases: [] });
     history.set(board.slug, new Map(old.releases.map(r => [r.sha256, r])));
+    previousReleases.set(board.slug, old.releases);
   }
   const firmware = join(directory, 'firmware');
   await mkdir(firmware, { recursive: true });
   const stage = await mkdtemp(join(directory, '.sync-'));
   try {
     const jobs = new Map();
+    const syncedByBoardRepo = new Map();
     for (const repo of repos) {
       console.log('正在检查 Release：' + repo);
       for (const image of selectImages(repo, await releasesFor(repo, false))) {
@@ -184,13 +201,13 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
         const sha256 = asset.digest.slice(7).toLowerCase();
         const old = history.get(board.slug)?.get(sha256);
         if (!boards.has(board.slug)) boards.set(board.slug, { ...board, releases: [] });
-        const row = boards.get(board.slug);
         const entry = { ...old, version: 'v' + image.version + ' · ' + repo.split('/')[1], status: old?.status ?? 'published',
           bin_url: './firmware/' + image.filename, source_url: url, sha256 };
         delete entry.recommended;
         if (board.platform === 'lierda') Object.assign(entry, { version: image.version, source_filename: asset.name, byte_length: asset.size });
-        if (entry.status === 'published' && !row.releases.some(r => r.recommended)) entry.recommended = true;
-        row.releases.push(entry);
+        const key = board.slug + '\0' + repo;
+        if (!syncedByBoardRepo.has(key)) syncedByBoardRepo.set(key, []);
+        syncedByBoardRepo.get(key).push(entry);
         jobs.set(image.filename, { image: { ...image, url, bytes: asset.size, sha256 }, old });
       }
     }
@@ -201,12 +218,28 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
     }
     const results = await Promise.allSettled(Array.from({ length: 4 }, worker));
     for (const result of results) if (result.status === 'rejected') throw result.reason;
-    for (const slug of ['xmini-esp32c3', 'sibo-esp32c3']) {
-      const row = boards.get(slug);
-      if (!row || row.releases.length) continue;
-      for (const old of history.get(slug)?.values() ?? []) {
-        const restored = await restoreArchive(old, row, directory, stage, published);
-        if (restored) row.releases.push(restored);
+    for (const row of boards.values()) {
+      const prior = previousReleases.get(row.slug) ?? [];
+      for (const repo of repos) {
+        const fresh = syncedByBoardRepo.get(row.slug + '\0' + repo);
+        if (fresh?.length) {
+          row.releases.push(...fresh);
+          continue;
+        }
+        for (const old of prior) {
+          if (releaseRepo(old, row) !== repo) continue;
+          if (row.releases.some(r => r.version === old.version || r.bin_url === old.bin_url)) continue;
+          const restored = await restoreArchive(old, row, repo, directory, stage, published);
+          if (restored) row.releases.push(restored);
+        }
+      }
+      let recommended = false;
+      for (const release of row.releases) {
+        delete release.recommended;
+        if (!recommended && release.status === 'published') {
+          release.recommended = true;
+          recommended = true;
+        }
       }
     }
     const catalog = { ...source, boards: [...boards.values()] };

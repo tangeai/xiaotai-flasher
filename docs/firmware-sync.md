@@ -15,7 +15,7 @@ npm run sync:firmware
 
 首次运行或目录内容有变化时，输出一个 UTC 时间命名的快照，例如 `board-catalog/boards-2026-11-27T07-30-45.123456Z.json`。脚本验证每个镜像的大小、SHA-256，并用工作台的目录解析器检查快照。通过后原子替换同目录的 `boards.json`。版本退出最近两个 Release 后，旧快照和 `firmware/` 中的原文件仍保留。下载先写入临时目录，只有大小和 SHA-256 均通过才写入 `firmware/`；校验失败时丢弃本次临时下载。
 
-下次运行仍会检查三个仓库的 Release。已通过大小和 SHA-256 校验的文件直接复用。每次补齐各仓库按发布时间排序的最近两个正式 Release 中缺失的匹配固件。若仅删了该 Release 的 JSON 条目，脚本会校验并复用已有文件，在新快照中恢复条目。生成内容与最近一次快照一致时，命令显示“固件和目录已是最新”并返回已有快照路径。已有同名文件的摘要有冲突时，脚本报出具体路径并停止，以保护旧快照引用的内容。
+下次运行仍会检查三个仓库的 Release。已通过大小和 SHA-256 校验的文件直接复用。每个仓库按发布时间从新到旧筛选正式 Release，按板型各自保留最近两个匹配固件；某次 Release 仅包含部分板型时，其余板型不受影响。若某个板型在对应仓库本轮没有匹配到线上固件，则校验并保留本地目录中已有的该仓库版本记录，不会清空旧版本。生成内容与最近一次快照一致时，命令显示“固件和目录已是最新”并返回已有快照路径。已有同名文件的摘要有冲突时，脚本报出具体路径并停止，以保护旧快照引用的内容。
 
 每条固件记录用 `source_url` 保存重命名前的附件地址，供核对来源。工作台仍通过 `bin_url` 下载已校验的本地文件。Xmini 和四博的旧 Release 已下线，其历史附件地址按旧目录中的仓库、标签和原文件名还原；若归档缺少仓库或标签，则保留旧目录的来源路径。
 
@@ -38,11 +38,11 @@ node --test test/sync-firmware.test.mjs
 
 ## 选择 Release 和附件
 
-1. 依次读取 [xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32/releases)、[xiaotai](https://github.com/tangeai/xiaotai/releases)、[xiaotai-lierda](https://github.com/tangeai/xiaotai-lierda/releases)。每个仓库按发布时间只取最新的一个正式 Release，跳过草稿和预发布。一次 Release 可以包含多块板。
+1. 依次读取 [xiaotai-esp32](https://github.com/tangeai/xiaotai-esp32/releases)、[xiaotai](https://github.com/tangeai/xiaotai/releases)、[xiaotai-lierda](https://github.com/tangeai/xiaotai-lierda/releases)。每个仓库跳过草稿和预发布，按发布时间从新到旧为每块板各自取最近两个有匹配附件的正式 Release。一次 Release 可以只包含部分板型，未包含的板型不会因此被清空或挤掉旧版本。
 2. ESP32 只收完整的 merged 或旧版 full 镜像，BK7258 收 all-app，利尔达收 BINPKG。在选中的 Release 内，同板型、同固件版本有多个 IDF 构建时，按数字版本选最高的一份，例如 6.10 高于 6.9。部分旧包的默认构建省略 IDF 后缀，脚本从发布说明中该附件对应的表格行读取版本。
 3. 每块板的 ESP32 专仓固件排在通用仓库之前。两个来源产生同一目标文件名时，优先保留先处理的来源，并记录跳过的附件。每块板的第一个已发布条目标为推荐。
 4. 固件文件名使用附件自身版本。例如利尔达同一个 Release 中的 Lite 和 Pro 可以有不同版本。旧版时间戳 BINPKG 从可识别的标签取版本。文件大小和 SHA-256 均须与 GitHub 附件一致，校验通过才写入快照。相同内容可从本地复用。
-5. 原样沿用本地的平台定义和已有板型的 `platform`、`platform_name`。已有板型即使本轮没有匹配的附件也保留。Xmini 和四博的旧标签已无法通过 Release API 获取；这两块板缺少线上版本时，脚本按原始目录记录检查本地 `firmware/` 和同项目 `releases/**/firmware/`。若输入的 `boards.json` 已采用新文件名，脚本也会从 `source_url` 识别对应的原始附件名。摘要一致才按正式名称恢复，并保留原发布标签和测试版标记。其余没有匹配附件的板型保留空版本列表。无法匹配的固件或本地板型在终端列出，下载或校验失败时不发布快照。
+5. 原样沿用本地的平台定义和已有板型的 `platform`、`platform_name`。已有板型即使本轮没有匹配的附件也保留；某块板在对应仓库没有匹配到线上固件时，脚本按原始目录记录检查本地 `firmware/` 和同项目 `releases/**/firmware/`（若输入的 `boards.json` 已采用新文件名，也会从 `source_url` 识别对应的原始附件名），摘要一致则继续保留其原有版本记录，并保留原发布标签和测试版标记。无法匹配的固件或本地板型在终端列出，下载或校验失败时不发布快照。
 
 ## 板型、旧名称与存储名
 

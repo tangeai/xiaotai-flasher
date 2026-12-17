@@ -111,3 +111,63 @@ test('recovers archived C3 images and rejects missing previously published files
   await assert.rejects(sync(), /本地归档/);
   assert.deepEqual(await readFile(live), before);
 });
+
+test('partial releases update only boards with new packages and keep previous versions for other boards', async t => {
+  const xiaotai = 'tangeai/xiaotai';
+  const r100 = release('v1.0.0', [
+    'v1.0.0_lckfb-bk7258_all-app.bin',
+    'v1.0.0_mgkfb-bk7258_all-app.bin',
+    'v1.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin',
+    'v1.0.0_lckfb-esp32s3_merged.bin',
+  ], '10', xiaotai);
+  const r120 = release('v1.2.0', [
+    'v1.2.0_lckfb-bk7258_all-app.bin',
+    'v1.2.0_mgkfb-bk7258_all-app.bin',
+    'v1.2.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin',
+    'v1.2.0_lckfb-esp32s3_merged.bin',
+  ], '12', xiaotai);
+  const r215 = release('v2.1.5', [
+    'v2.1.5_lckfb-bk7258_all-app.bin',
+    'v2.1.5_mgkfb-bk7258_all-app.bin',
+  ], '15', xiaotai);
+  const r216 = release('v2.1.6', [
+    'v2.1.6_lckfb-bk7258_all-app.bin',
+    'v2.1.6_mgkfb-bk7258_all-app.bin',
+  ], '16', xiaotai);
+
+  // Per-board selection keeps latest 2 for every board even across partial releases.
+  const picked = [...selectImages(xiaotai, [r100, r120, r215, r216])].map(i => i.filename);
+  assert.deepEqual(picked, [
+    'v2.1.6_lckfb-bk7258_all-app.bin',
+    'v2.1.6_mgkfb-bk7258_all-app.bin',
+    'v2.1.5_lckfb-bk7258_all-app.bin',
+    'v2.1.5_mgkfb-bk7258_all-app.bin',
+    'v1.2.0_waveshare-esp32p4-4.3_merged.bin',
+    'v1.2.0_lckfb-esp32s3_merged.bin',
+    'v1.0.0_waveshare-esp32p4-4.3_merged.bin',
+    'v1.0.0_lckfb-esp32s3_merged.bin',
+  ]);
+
+  // Even when only the partial release is returned upstream, existing boards keep their prior versions.
+  const { root, read } = await fixture(t);
+  t.mock.method(globalThis, 'fetch', async () => new Response(data));
+  const esp = [release('v0.5.3', ['v0.5.3_lckfb-esp32s3_merged.bin'], '11', repo)];
+  let archiveReleases = [r100, r120];
+  const sync = () => publishFirmware(root, async source =>
+    source === repo ? esp : source === xiaotai ? archiveReleases : []);
+  await sync();
+
+  archiveReleases = [r216];
+  await sync();
+  const catalog = await read();
+  const versions = slug => catalog.boards.find(b => b.slug === slug).releases.map(r => r.version);
+  assert.deepEqual(versions('lckfb-bk7258'), ['v2.1.6 · xiaotai']);
+  assert.deepEqual(versions('mgkfb-bk7258'), ['v2.1.6 · xiaotai']);
+  assert.deepEqual(versions('waveshare-p4-4.3'), ['v1.2.0 · xiaotai', 'v1.0.0 · xiaotai']);
+  assert.deepEqual(versions('lckfb-esp32s3'), ['v0.5.3 · xiaotai-esp32', 'v1.2.0 · xiaotai', 'v1.0.0 · xiaotai']);
+  assert.equal(catalog.boards.find(b => b.slug === 'waveshare-p4-4.3').releases[0].recommended, true);
+  assert.deepEqual(
+    catalog.boards.find(b => b.slug === 'lckfb-esp32s3').releases.map(r => Boolean(r.recommended)),
+    [true, false, false],
+  );
+});
