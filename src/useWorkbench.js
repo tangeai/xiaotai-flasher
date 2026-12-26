@@ -5,12 +5,13 @@ import { createAtReplyReader, encodeSerialCommand } from './serial-command.mjs';
 import { startSerialRecording } from './serial-recording.mjs';
 import { downloadFirmware } from './catalog.mjs';
 import { loadLierdaAgentBoot } from './lierda-agentboot.mjs';
+import { requestLierdaMacAtPort } from './lierda-mac.mjs';
 import { lierdaBoards } from './lierda-boards.mjs';
 import {
-  isDownloadPort, selectLierdaPort, selectLierdaDownloadPort,
+  isDownloadPort, isLierdaMac, selectLierdaPort, selectLierdaDownloadPort,
   chooseLierdaDownloadPort, deferredSerialResult, requestLierdaDownloadMode, USB_BAUD, waitForSerialOperation,
 } from './lierda-serial.mjs';
-import { pmProRecoveryStore } from './lierda-recovery.mjs';
+import { macInternalRecoveryStore, pmProRecoveryStore } from './lierda-recovery.mjs';
 import { persistLierdaFlashBackup } from './lierda-workflow.mjs';
 import {
   isKnownUartBridge,
@@ -299,12 +300,15 @@ export function useWorkbench() {
     const controller = new AbortController();
     const { signal } = controller;
     const { downloadOnly, baudrate = USB_BAUD } = options;
+    const mac = isLierdaMac();
     let openingDownloadPort = false;
     return run(async () => {
       const handoff = chooseOther ? null : pendingLierdaDownload.current;
       let port;
       if (handoff) {
         port = await selectLierdaDownloadPort(serial, handoff);
+      } else if (mac && options.useMacUsb && !downloadOnly) {
+        port = await requestLierdaMacAtPort();
       } else if (reusePort && (!downloadOnly || isDownloadPort(retryPort.current))) {
         port = retryPort.current;
       } else {
@@ -375,20 +379,30 @@ export function useWorkbench() {
       openingDownloadPort = true;
       appendLog('flashLog', t('正在连接 QDLoader · @0 波特\n', baudrate));
       const { connectLierda: connectDevice } = await import('./lierda.mjs');
-      const session = await connectDevice(port, { ...options, agent, signal, recovery: pmProRecoveryStore }, line => appendLog('flashLog', line));
+      const session = await connectDevice(port, {
+        ...options, agent, signal, recovery: pmProRecoveryStore,
+        ...(mac && { macRecovery: macInternalRecoveryStore }),
+      }, line => appendLog('flashLog', line));
       if (signal.aborted) {
         await session.close().catch(() => {});
         signal.throwIfAborted();
       }
       flash.current = { port, session, platform: 'lierda', abort: new AbortController() };
       retryPort.current = null;
-      lierdaBackup.current = session.lierdaRecoveryBackup ?? null;
+      // Export only. Never use an earlier backup to identify or program an unknown device.
+      const lastFailed = session.lierdaMac && !session.lierdaModel && lierdaBackup.current?.interrupted;
+      lierdaBackup.current = session.lierdaRecoveryBackup ?? (lastFailed ? lierdaBackup.current : null);
       update({ device: session, canReconnect: false, flashBackup: lierdaBackup.current?.name ?? null });
       const board = lierdaBoards.find(entry => entry.model === session.lierdaModel);
       if (session.lierdaRecoveryPackageSha) {
-        flashStatus('已连接 · PM Pro 续刷，请选择上次中断的完整固件包。');
+        flashStatus(session.lierdaModel === 'pro-pm'
+          ? '已连接 · PM Pro 续刷，请选择上次中断的完整固件包。'
+          : '已连接 · 已核对中断记录，请选择上次使用的同一固件包。');
       } else if (board) {
-        flashStatus(localizedMessage('已连接 · @0 · 内部 Flash @1', localizedMessage(board.name), session.capacityLabel));
+        const profile = session.lierdaProfile;
+        const label = session.lierdaMac && profile?.chip === 'EC718HM' && profile.modempkg
+          ? profile.boardLabel : board.name;
+        flashStatus(localizedMessage('已连接 · @0 · 内部 Flash @1', localizedMessage(label), session.capacityLabel));
       } else {
         flashStatus('已连接 · 利尔达下载口');
       }
@@ -409,7 +423,7 @@ export function useWorkbench() {
         appendLog('flashLog', t('已取消连接。') + '\n');
         return;
       }
-      const status = openingDownloadPort && baudrate !== USB_BAUD
+      const status = openingDownloadPort && baudrate !== USB_BAUD && !mac
         ? localizedMessage('@0 可在高级设置恢复默认 @1 波特后重试。', message, USB_BAUD)
         : message;
       appendLog('flashLog', t(status) + '\n');
@@ -539,6 +553,7 @@ export function useWorkbench() {
     }
     return run(async () => {
       let percent = 0;
+      let unchanged = false;
       update({ tab: 'flash', complete: false });
       progress('准备固件', 0);
       try {
@@ -547,8 +562,9 @@ export function useWorkbench() {
         appendLog('flashLog', t('选定固件：@0\n', input.filename));
         await releaseMonitor();
         abort.signal.throwIfAborted();
-        await session.writeLierda(input, {
+        const result = await session.writeLierda(input, {
           allowReinstall: firmware.writePlan.mode === 'reinstall',
+          boardConfirmed: firmware.boardConfirmed,
           onProgress(fraction, message) {
             percent = Math.min(99, Math.max(percent, Math.round(99 * fraction)));
             progress(message, percent);
@@ -565,26 +581,32 @@ export function useWorkbench() {
             return backup;
           },
         });
+        unchanged = result?.unchanged === true;
         abort.signal.throwIfAborted();
       } catch (error) {
         const failure = abort.signal.reason ?? error;
         progress('烧录未完成', percent, 'failed');
         appendLog('flashLog', failure.message + '\n');
+        if (session.lierdaMac && !session.canRetry && lierdaBackup.current) {
+          const { handle, name } = lierdaBackup.current;
+          lierdaBackup.current = { handle, name, interrupted: true };
+        }
         if (flash.current === active && !session.canRetry) await releaseFlash().catch(() => {});
         throw failure;
       }
-      progress('烧录完成，校验通过', 100, 'success');
-      let completionMessage = '写入并校验完成。已停留在下载模式，请按 RESET 启动固件。';
+      progress(unchanged ? '应用已一致，未执行擦写。' : '烧录完成，校验通过', 100, 'success');
+      let completionMessage = unchanged ? '应用已一致，未执行擦写。已停留在下载模式。'
+        : '写入并校验完成。已停留在下载模式，请按 RESET 启动固件。';
       try {
         if (restart) {
           active.resetting = true;
           await session.reset();
-          completionMessage = '写入并校验完成。设备已复位。';
+          completionMessage = unchanged ? '应用已一致，未执行擦写。设备已复位。' : '写入并校验完成。设备已复位。';
           update({ complete: firmware.writePlan.mode !== 'app' });
         }
       } catch (error) {
         appendLog('flashLog', t('自动复位失败：@0\n', error.message));
-        completionMessage = '写入并校验完成。请按板上的复位键启动固件。';
+        completionMessage = unchanged ? '应用已一致，未执行擦写。请按 RESET 启动固件。' : '写入并校验完成。请按板上的复位键启动固件。';
       } finally {
         await releaseFlash().catch(error => appendLog('flashLog', t('释放串口失败：@0\n', error.message)));
       }

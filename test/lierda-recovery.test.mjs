@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { connectLierda } from '../src/lierda.mjs';
 import { getLierdaHardwareProfile } from '../src/lierda-package.mjs';
 import { persistLierdaFlashBackup } from '../src/lierda-workflow.mjs';
-import { pmProRecoveryStore, readLierdaFlashIdentity } from '../src/lierda-recovery.mjs';
+import { macInternalRecoveryStore, pmProRecoveryStore, readLierdaFlashIdentity } from '../src/lierda-recovery.mjs';
 import { makePmFixture, pmProFixtureProfile, simulateHmFlash } from './fixtures/lierda-hm.mjs';
 import { downloadPort, lpcWire, useSyntheticAgent } from './fixtures/lierda-port.mjs';
 
@@ -698,4 +698,38 @@ test('a partial PM Pro APP on the compact Lite partition resumes only as the ori
   assert.ok(installed.subarray(0, compact.app.address).equals(memory.subarray(0, compact.app.address)));
   assert.ok(installed.subarray(fsEnd).equals(memory.subarray(fsEnd)));
   assert.ok(memory.subarray(fsStart, fsEnd).every(byte => byte === 0xff));
+});
+
+test('Mac internal journal keeps the original backup and rejects a changed or forged record', async t => {
+  const files = originStorage(t);
+  const store = macInternalRecoveryStore;
+  const bytes = Buffer.alloc(0x400000, 0x65);
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const { name } = await persistLierdaFlashBackup(bytes, digest, 'lite');
+  const identity = 'a'.repeat(64);
+  const record = { version: 1, identity, scope: 'app', model: 'lite', name, digest, packageSha: 'b'.repeat(64) };
+  const file = 'mac-internal-' + identity + '.json';
+  files.set(file, new Blob([]));
+  assert.equal(await store.find(identity), null);
+  await store.save(record);
+  assert.ok(await store.hasPending());
+  assert.equal(await pmProRecoveryStore.hasPending(), false);
+  assert.equal(await store.find('c'.repeat(64)), null);
+  await assert.rejects(store.save({ ...record, scope: 'base' }));
+  assert.deepEqual(await store.find(identity), record);
+  assert.ok(bytes.equals((await store.load(record)).bytes));
+  await assert.rejects(store.clear({ ...record, scope: 'base' }));
+  const original = files.get(name);
+  files.set(name, new Blob([Buffer.alloc(bytes.length)]));
+  await assert.rejects(store.load(record));
+  files.set(name, original);
+  for (const fields of [{ name: '../original.bin' }, { model: 'pro-f9' }, { digest: null }, { scope: 'force' }]) {
+    files.set(file, new Blob([JSON.stringify({ ...record, ...fields })]));
+    await assert.rejects(store.find(identity));
+    await assert.rejects(store.load(record));
+  }
+  files.set(file, new Blob([JSON.stringify(record)]));
+  await store.clear(record);
+  assert.equal(await store.hasPending(), false);
+  assert.equal(files.get(name), original);
 });
