@@ -1,6 +1,6 @@
 # 小钛固件烧录与串口日志工作台
 
-用浏览器通过 USB 串口烧录 ESP32、BK7258 和利尔达（移芯）开发板，并在同一页面查看设备串口日志。工作台按静态站点部署，各平台共用板卡目录，可选择已发布的固件或本地文件。
+用浏览器通过 USB 串口烧录 ESP32、BK7258、利尔达（移芯）和合宙 Air780EHV 开发板，并在同一页面查看设备串口日志。工作台按静态站点部署，各平台共用板卡目录，可选择已发布的固件或本地文件。
 
 ## 功能
 
@@ -9,7 +9,8 @@
 | ESP32 在线烧录 | 适用 ESP32、ESP32-S2、ESP32-S3、ESP32-C2、ESP32-C3、ESP32-C5、ESP32-C6、ESP32-H2、ESP32-P4 |
 | BK7258 在线烧录 | 支持原始 `all-app.bin` 从 `0x0` 写入，烧录后读取 Flash CRC 校验 |
 | 利尔达固件 | EC718PM Lite、EC718PM Pro 和 EC718HM Pro 均可按开发板和版本选择 BINPKG。PM Pro 从同一个包更新语音应用和界面资源 |
-| 固件选择 | 已配置目录时默认显示小钛固件。也可导入本地完整 BIN 或利尔达 BINPKG。ESP32 和 BK7258 的完整 BIN 从 `0x0` 写入 |
+| [合宙 Air780EHV](docs/openluat-air780ehv.md) | Air780EHV_A11 整机开发板 V1.4。只读识别、完整备份、按底包区分 APP 更新与首次安装、逐字节回读。合宙在线版本由运行目录手工维护 |
+| 固件选择 | 已配置目录时默认显示小钛固件。也可导入本地完整 BIN、利尔达 BINPKG 或合宙支持的本地固件。ESP32 和 BK7258 的完整 BIN 从 `0x0` 写入 |
 | 写入校验 | 校验在线 BIN 的 SHA‑256。ESP32 写入后对比 Flash 的 MD5，BK7258 写入后对比 Flash 的 CRC |
 | 串口日志 | 独立连接运行中的设备，或在烧录结束后自动打开。可发送文本指令、选择行尾、调整波特率、暂停滚动、清空、复制、下载和持续记录到本地文件夹 |
 | 高级设置 | 支持多 BIN 分段地址、烧录波特率、Flash 模式、频率、容量及复位方式。全片擦除默认关闭 |
@@ -253,13 +254,13 @@ QDLoader 默认使用 `921600`。可在「高级设置」选择常用烧录波�
 
 网页发布沿用 `sudo /opt/xiaotai-flasher/deploy-prod.sh update`。仓库内的 `public/lierda/agentboot-ec718pm-usb.bin` 随网页发布。发布脚本会在生成归档前校验产物中的 USB AgentBoot 大小和 SHA-256。站点的固件目录使用仓库 Nginx 配置提供 `.bin` 和 `.binpkg`。[利尔达官方工具说明](https://opendocs.lierda.com/docs/CAT.1_Doc_Protal/en/general/command_devlop.html)
 
-任一平台发布新固件时，沿用工作台原有的统一目录同步命令。
+ESP32、BK7258 和利尔达发布新固件时，沿用工作台原有的统一目录同步命令。合宙的版本按[手动发布说明](docs/openluat-air780ehv.md#固件目录与发布)维护。
 
 ```bash
 sudo /opt/xiaotai-flasher/deploy-prod.sh catalog
 ```
 
-工作台从 `boards-source.json` 指向的同一份 `boards.json` 读取各平台版本，并为每款开发板推荐最新正式版。利尔达固件还会校验模组、底包及应用分区。在线目录不可用时，可选择本地固件。
+工作台从 `boards-source.json` 指向的同一份 `boards.json` 读取各平台版本，同步服务为上述三个发布来源推荐最新正式版。利尔达固件还会校验模组、底包及应用分区。在线目录不可用时，可选择本地固件。
 
 旧部署若有 `catalog-lite` 定时任务，它仍只刷新旧版 Lite 目录。统一的 `catalog` 任务生效后即可移除旧任务。
 

@@ -11,6 +11,10 @@
     {
       "platform": "lierda",
       "platform_name": "利尔达（EC718PM/HM系列）"
+    },
+    {
+      "platform": "openluat",
+      "platform_name": "合宙（Air780EHV）"
     }
   ],
   "boards": [
@@ -340,6 +344,14 @@
           "recommended": true
         }
       ]
+    },
+    {
+      "platform": "openluat",
+      "slug": "openluat-air780ehv",
+      "model": "Air780EHV_A11 V1.4 · EC718HM 视频板",
+      "chip": "EC718HM",
+      "flash_bytes": 8388608,
+      "releases": []
     }
   ]
 }

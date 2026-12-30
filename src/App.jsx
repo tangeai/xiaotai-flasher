@@ -420,7 +420,7 @@ function CommandForm({ workbench, platform }) {
   );
 }
 
-function LogConsole({ workbench, rate, setRate, platform }) {
+export function LogConsole({ workbench, rate, setRate, platform }) {
   const {
     tab,
     busy,
@@ -1039,6 +1039,10 @@ export function App() {
       .catch((error) => {
         if (abort.signal.aborted) return;
         console.error('Firmware catalog:', error);
+        // Preserve the explicit platform choice when leaving the Air workbench offline.
+        if (requested === 'lckfb-bk7258' && new URL(location.href).searchParams.get('from') === 'openluat-air780ehv') {
+          setGroup('bk7258');
+        }
         setCatalog({
           boards: [],
           unavailable: true,
@@ -1104,6 +1108,10 @@ export function App() {
   };
 
   function changePlatform(value) {
+    if (value === '__openluat__') {
+      location.assign('?board=openluat-air780ehv');
+      return;
+    }
     userSelected.current = true;
     setGroup(value);
     changeSelection({ slug: '', version: '', merged: null, segmented: false, segments: [newSegment()] });
@@ -1336,6 +1344,7 @@ export function App() {
               onChange={(event) => changePlatform(event.target.value)}
             >
               {Array.from(groups, ([id, name]) => <option key={id} value={id}>{t(name)}</option>)}
+              <option value="__openluat__">{language === 'en' ? 'OpenLuat' : '合宙'}（Air780EHV）</option>
             </select>
           </label>
           <p

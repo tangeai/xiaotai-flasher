@@ -171,3 +171,45 @@ test('partial releases update only boards with new packages and keep previous ve
     [true, false, false],
   );
 });
+
+test('sync keeps manually published Air780EHV releases and never counts them as a successful feed', async t => {
+  const air = {
+    slug: 'openluat-air780ehv', model: 'Air780EHV_A11 V1.4', platform: 'openluat', chip: 'EC718HM', flash_bytes: 8388608,
+    releases: [{ version: '0.1.0', status: 'published', prerelease: true, sha256, bin_url: './firmware/v0.1.0_openluat-air780ehv.binpkg' }],
+  };
+  const { root, read } = await fixture(t, [air]);
+  await assert.rejects(publishFirmware(root, async () => []), /没有匹配的固件/);
+  const latest = release('v1.2.3', ['v1.2.3_qiming-esp32p4_merged.bin', 'v1.2.3_openluat-air780ehv.binpkg'], '11');
+  t.mock.method(globalThis, 'fetch', async () => new Response(data));
+  await publishFirmware(root, async source => source === repo ? [latest] : []);
+  const { boards } = await read();
+  assert.deepEqual(boards[0], air);
+  assert.equal(boards[1].slug, 'qiming-esp32p4');
+  assert.equal(boards[1].releases[0].recommended, true);
+});
+
+test('invalid manual Air entries cannot block any of the three automatic feeds', async t => {
+  const air = { slug: 'openluat-air780ehv', platform: 'openluat', model: 'Air780EHV', chip: 'EC718HM', flash_bytes: 8388608, releases: [] };
+  const platforms = ['esp32', 'bk7258', 'lierda', 'openluat'].map(platform => ({ platform, platform_name: platform }));
+  const files = new Map([[repo, 'qiming-esp32p4_merged.bin'], ['tangeai/xiaotai', 'lckfb-bk7258_all-app.bin'],
+    ['tangeai/xiaotai-lierda', 'lierda-ec718hm-pro.binpkg']]);
+  const feeds = async source => [release('v1.2.3', ['v1.2.3_' + files.get(source)], '11', source)];
+  t.mock.method(globalThis, 'fetch', async () => new Response(data));
+  for (const bad of [
+    { boards: [{ ...air, releases: [{ version: '0.1.0', status: 'published', bin_url: './firmware/air.binpkg', sha256: 'bad' }] }] },
+    { boards: [{ ...air, releases: [null] }] }, { boards: [{ ...air, releases: null }] },
+    { boards: [air, air] }, { boards: [air], platforms: platforms.slice(0, 3) },
+    { boards: [air], platforms: [...platforms, platforms.at(-1)] }, { boards: [{ ...air, chip: 'EC718PM' }] },
+    { boards: [{ ...air, platform_name: '   ' }], platforms: undefined },
+  ]) {
+    const { root, live, read } = await fixture(t);
+    const original = JSON.stringify({ platforms, ...bad });
+    await writeFile(live, original);
+    await publishFirmware(root, feeds);
+    const current = await read();
+    assert.deepEqual(current.boards.map(row => row.platform), ['esp32', 'bk7258', 'lierda']);
+    assert.ok(current.boards.every(row => row.releases[0].recommended));
+    const saved = (await readdir(root)).find(name => name.endsWith('.bak'));
+    assert.equal(await readFile(join(root, saved), 'utf8'), original);
+  }
+});

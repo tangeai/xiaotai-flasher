@@ -193,3 +193,34 @@ test('a UTF-8 BOM in an existing catalog preserves its boards during a partial s
   assert.deepEqual(boards[0], { ...previous, platform: 'bk7258' });
   assert.deepEqual(boards.slice(1).map(board => board.slug), lierdaSlugs);
 });
+
+test('regenerating ESP, BK and Lierda entries preserves a manual Air780EHV catalog unchanged', async t => {
+  const { output, readCatalog } = await fixture(t);
+  const air = curatedCatalog.boards.find(row => row.slug === 'openluat-air780ehv');
+  const entry = { ...air, releases: [{
+    version: '0.1.0', status: 'published', prerelease: true, bin_url: './firmware/v0.1.0_openluat-air780ehv.binpkg',
+    sha256: hash('OpenLuat fixture'),
+  }] };
+  await writeFile(join(output, 'boards.json'), JSON.stringify({ platforms: curatedCatalog.platforms, boards: [entry] }));
+  assert.equal((await generateCatalog(output)).failed, false);
+  const { boards } = await readCatalog();
+  assert.deepEqual(boards.filter(row => row.platform === 'openluat'), [entry]);
+  assert.deepEqual(boards.filter(row => row.platform === 'lierda').map(row => row.slug), lierdaSlugs);
+  assert.equal(boards.find(row => row.chip === 'BK7258').releases[0].recommended, true);
+});
+
+test('a broken Air row cannot discard other boards during a partial regeneration', async t => {
+  const { output, routes, readCatalog } = await fixture(t);
+  await generateCatalog(output);
+  const previous = await readCatalog();
+  const bk = previous.boards.find(row => row.chip === 'BK7258');
+  const air = curatedCatalog.boards.find(row => row.slug === 'openluat-air780ehv');
+  previous.boards.push({ ...air, releases: null });
+  await writeFile(join(output, 'boards.json'), JSON.stringify(previous));
+  routes.set(releaseList('xiaotai'), () => new Response(null, { status: 403 }));
+  assert.equal((await generateCatalog(output)).failed, true);
+  const { boards } = await readCatalog();
+  assert.deepEqual(boards.find(row => row.slug === bk.slug), bk);
+  assert.ok(!boards.some(row => row.slug === air.slug));
+  assert.deepEqual(boards.filter(row => row.platform === 'lierda').map(row => row.slug), lierdaSlugs);
+});

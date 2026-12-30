@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import seed from '../boards.json' with { type: 'json' };
 import { checkFirmwareCatalog } from './check-firmware-catalog.mjs';
-import { listReleases, mirrorImage, validCachedImage } from './generate-boards.mjs';
+import { backupInvalidAirCatalog, catalogForSync, listReleases, mirrorImage, validCachedImage } from './generate-boards.mjs';
 
 const repos = ['tangeai/xiaotai-esp32', 'tangeai/xiaotai', 'tangeai/xiaotai-lierda'];
 const defaultDir = fileURLToPath(new URL('../board-catalog', import.meta.url));
@@ -170,7 +170,8 @@ const readJson = async path => JSON.parse((await readFile(path, 'utf8')).replace
 export async function publishFirmware(directory, releasesFor = listReleases) {
   const live = join(directory, 'boards.json');
   const published = existsSync(live);
-  const source = published ? await readJson(live) : seed;
+  const original = published ? await readJson(live) : seed;
+  const source = catalogForSync(original);
   const boards = new Map();
   const history = new Map();
   const previousReleases = new Map();
@@ -178,6 +179,11 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
     const board = byName.get(old.slug);
     if (!board) { console.warn('跳过未匹配的本地板型 ' + old.slug); continue; }
     if (boards.has(board.slug) || board.chip !== old.chip) throw new Error('板型重复或芯片不一致：' + old.slug);
+    // OpenLuat is published manually. None of the three Release feeds owns it.
+    if (board.slug === 'openluat-air780ehv') {
+      boards.set(board.slug, old);
+      continue;
+    }
     boards.set(board.slug, { ...old, platform: old.platform ?? board.platform, slug: board.slug, model: board.model, releases: [] });
     history.set(board.slug, new Map(old.releases.map(r => [r.sha256, r])));
     previousReleases.set(board.slug, old.releases);
@@ -219,6 +225,7 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
     const results = await Promise.allSettled(Array.from({ length: 4 }, worker));
     for (const result of results) if (result.status === 'rejected') throw result.reason;
     for (const row of boards.values()) {
+      if (row.slug === 'openluat-air780ehv') continue;
       const prior = previousReleases.get(row.slug) ?? [];
       for (const repo of repos) {
         const fresh = syncedByBoardRepo.get(row.slug + '\0' + repo);
@@ -243,7 +250,7 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
       }
     }
     const catalog = { ...source, boards: [...boards.values()] };
-    if (!catalog.boards.some(b => b.releases.length)) throw new Error('没有匹配的固件。');
+    if (!catalog.boards.some(b => b.slug !== 'openluat-air780ehv' && b.releases.length)) throw new Error('没有匹配的固件。');
     if (!Object.hasOwn(source, 'platforms')) {
       const names = new Map(seed.platforms.map(p => [p.platform, p.platform_name]));
       const legacy = new Map();
@@ -270,9 +277,10 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
       snapshot = 'boards-' + new Date().toISOString().replaceAll(':', '-') + '.json';
       await link(ready, join(directory, snapshot));
     }
-    if (!published || !isDeepStrictEqual(source, catalog)) {
+    if (!published || !isDeepStrictEqual(original, catalog)) {
       const replacement = join(stage, 'live.json');
       await copyFile(ready, replacement);
+      if (published && original !== source) await backupInvalidAirCatalog(live);
       await rename(replacement, live);
     }
     console.log('已校验并发布 ' + live + '，包含 ' + catalog.boards.reduce((n, b) => n + b.releases.length, 0) + ' 个固件。');
