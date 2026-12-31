@@ -8,7 +8,7 @@ export function matchesLierdaDevice({ model, chip, flashBytes }, device) {
   return device?.lierdaModel === model && device.chip === chip && device.capacity === flashBytes;
 }
 
-export function useLierdaPreflight(selection, enabled, selectedRelease, recoverySha) {
+export function useLierdaPreflight(selection, enabled, selectedRelease, recoverySha, mac = false) {
   const { model, origin } = selection;
   const file = enabled && origin === 'local' ? selection.file : null;
   const release = enabled && origin === 'official' ? selectedRelease : null;
@@ -22,22 +22,22 @@ export function useLierdaPreflight(selection, enabled, selectedRelease, recovery
     (async () => {
       try {
         const input = await resolveLierdaFirmware({ kind: 'lierda', model, file, release, origin }, controller.signal);
-        const plan = await parseLierdaPackage(input.bytes, input);
+        const plan = await parseLierdaPackage(input.bytes, { ...input, mac });
         if (!controller.signal.aborted) setResult({
-          file, release, model, attempt, status: 'ready', input: { ...input, sha256: plan.sha256 }, profile: plan.profile,
+          file, release, model, attempt, mac, status: 'ready', input: { ...input, sha256: plan.sha256 }, profile: plan.profile,
         });
       } catch (error) {
         if (controller.signal.aborted) return;
         const detail = error instanceof LocalizedError ? error : localizedMessage('无法校验固件。@0', error);
-        setResult({ file, release, model, attempt, status: 'invalid', error: detail });
+        setResult({ file, release, model, attempt, mac, status: 'invalid', error: detail });
       }
     })();
     return () => controller.abort();
-  }, [file, release, model, origin, attempt, wrongRelease]);
+  }, [file, release, model, origin, attempt, wrongRelease, mac]);
 
   if (!file && !release) return { status: 'idle' };
   const current = result && result.file === file && result.release === release
-    && result.model === model && result.attempt === attempt;
+    && result.model === model && result.attempt === attempt && result.mac === mac;
   if (wrongRelease || (current && recoverySha && result.status === 'ready' && result.input.sha256 !== recoverySha)) {
     return { status: 'invalid', error: '请用上次中断的固件继续烧录。' };
   }
@@ -121,10 +121,11 @@ export function LierdaFirmwarePicker({ board, boardPicker, releases, release, se
   );
 }
 
-export function LierdaFlashSummary({ firmware }) {
+export function LierdaFlashSummary({ firmware, onConfirmBoard }) {
   const profile = firmware.targetDevice.lierdaProfile;
   const { mode, appOnly, eraseRanges } = firmware.writePlan;
   const pmPro = profile.model === 'pro-pm';
+  const macHm = firmware.targetDevice.lierdaMac && profile.chip === 'EC718HM';
   const sourceLabel = firmware.targetDevice.lierdaRecoverySource
     ? '迁移前分区（原始备份）'
     : '设备当前分区（内部 Flash 偏移）';
@@ -140,13 +141,14 @@ export function LierdaFlashSummary({ firmware }) {
       <div><dt>{t('写入前备份')}</dt><dd>{pmPro
         ? t('内部 Flash 4 MiB 和 SPI1 外置 Flash 4 MiB，按此顺序保存。')
         : t('全部内部 Flash（@0 MiB）', profile.size / 0x100000)}</dd></div>
-      {profile.chip === 'EC718PM' && mode === 'reinstall' && [
-        [sourceLabel, profile.app],
-        ['固件目标分区（内部 Flash 偏移）', firmware.targetProfile.app],
-      ].map(([label, app]) => (
+      {(profile.chip === 'EC718PM' || macHm) && mode === 'reinstall' && [
+        [sourceLabel, profile],
+        ['固件目标分区（内部 Flash 偏移）', firmware.targetProfile],
+      ].map(([label, { app, modempkg, baseImages }]) => (
         <div key={label}>
           <dt>{t(label)}</dt>
           <dd>
+            {macHm && <div>{modempkg ?? 'F9D_D'} · AP <code>{offset(baseImages[1].address)}</code></div>}
             <div>APP <code>{offset(app.address)}–{offset(app.address + app.capacity - 1)}</code></div>
             <div>{t('文件系统')} <code>{offset(app.fsStart)}–{offset(app.fsStart + app.fsSize - 1)}</code></div>
           </dd>
@@ -167,11 +169,25 @@ export function LierdaFlashSummary({ firmware }) {
             : mode === 'app' ? t('APP 应用区，保留其余分区。')
             : t('BL、AP、CP 和 APP。可能清除绑定、设置和内部文件。')}
           {pmPro && mode === 'reinstall' && <div>{t('将整片覆盖并校验 4 MiB SPI1 外置 Flash，原有界面资源和外置文件将被替换。')}</div>}
-          {profile.model === 'lite' && mode === 'reinstall' && !appOnly && (
+          {(profile.model === 'lite' || macHm) && mode === 'reinstall' && !appOnly && (
             <div>{t('跨底包重装中断后，可能需要使用利尔达原厂工具恢复。')}</div>
           )}
+          {macHm && profile.modempkg === 'F9D_B' && <div>{t('切换底包后，原有 VSIM 功能可能无法使用。')}</div>}
         </dd>
       </div>
+      {firmware.writePlan.requiresBoardConfirmation && (
+        <div>
+          <dt>{t('核对实物')}</dt>
+          <dd>
+            {t('已识别 NT26F9D0 模组，无法自动确认开发板外设。')}
+            <label className="check">
+              <input type="checkbox" checked={Boolean(firmware.boardConfirmed)}
+                onChange={event => onConfirmBoard(event.target.checked)} />
+              {t('我确认连接的是 EC718HM Pro 视频板。')}
+            </label>
+          </dd>
+        </div>
+      )}
     </dl>
   );
 }

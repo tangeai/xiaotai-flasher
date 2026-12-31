@@ -5,6 +5,8 @@ import { getLierdaHardwareProfile, matchLierdaBootFingerprint } from '../../src/
 const layouts = {
   '1.7.0': { apSize: 0x1dc000, appStart: 0x2c1000, fsStart: 0x575000, fsSize: 0x262000 },
   '1.7.1': { apSize: 0x1c8000, appStart: 0x2ad000, fsStart: 0x561000, fsSize: 0x276000 },
+  'F9D_A': { apStart: 0x91000, apSize: 0x1c8000, appStart: 0x271000, fsStart: 0x5c0000, fsSize: 0x217000 },
+  'F9D_B': { apStart: 0x91000, apSize: 0x1f4000, appStart: 0x29d000, fsStart: 0x551000, fsSize: 0x286000 },
 };
 const xip = 0x800000;
 const headId = 0x54494d48;
@@ -12,8 +14,20 @@ const bootPages = new Map([[0x4f424d49, 0], [0x444b4249, 0x1000]]);
 const sharedBootSample = '87ee2d2b52216763d21d24aea181ae4bc20bec8681e1c3464f3c1c00c77f21dd';
 const cp = ['64e88a6b97954749403c4b1a6fed765552a67e033f1cc9e6ee883914aef7ba2b',
   '53bd8180c6ab918866c835f63c626a33ded3559fe6ac2a8fd90c660aa058bba7'];
+const shortCp = ['a613e4ed7bfe17ef52d5ddd97e763af40b5ee87436e27dde4995900068001797',
+  '17223770f3c06cafb0c1a01cddcbda669e807c4843346c27994b024d30c31f5c'];
 // SHA-256 of each shipped base image and its 240-byte identification sample.
 const signatures = {
+  'F9D_A': [
+    ['475ca859ed4a0387171f4303b40674eaab133d48732f80a97004e3b7ae0061f1', sharedBootSample],
+    ['5e082463ed766bae73148740b6031f324aedeb6f6f5f4728a3b949c6ed09c1ea',
+      '0da95ffec810edafcc11dfd7412c583f07e618a9b2ad03fe70b04095b511bf24'], shortCp,
+  ],
+  'F9D_B': [
+    ['0982a2bab1fee76ee4fdc106aff9b00cc6f95bc0bfae880559a03434db3af4a9', sharedBootSample],
+    ['5d0bf8b5809664767c99a7eaeb0d55313dae02fe982c7e1e294e0922a96b2763',
+      'ed0ed35d227a82e61ee335a0be62c34386b674258ac7c61734a218978b52b26a'], shortCp,
+  ],
   '1.7.0': [
     ['6743229009df330455c6bb9ecd3cf6324c386ee8b733d0d557cb08ab1e3385d1', sharedBootSample],
     ['9292a1d1b7c33168dab10bc0bb66c27dd53a1204889a2feaf325cc31e20eecb1',
@@ -82,13 +96,14 @@ function firmwarePackage(model, product, images, pinnedHashes) {
 
 // Use deterministic stand-ins for the vendor binaries.
 // Only their exact full-image and detection-sample digests get a pinned identity.
-export function makeHmFixture(version, pinnedHashes) {
+export function makeHmFixture(version, pinnedHashes, { linked = false } = {}) {
   const layout = layouts[version];
   const is170 = version === '1.7.0';
+  const marker = Object.keys(layouts).indexOf(version);
   const bases = [
-    { name: 'ap_bootloader', type: 'BL', start: 0x3000, bytes: Buffer.alloc(0x20000, is170 ? 0x40 : 0x41) },
-    { name: 'ap_lierda_app', type: 'AP', start: 0xcd000, bytes: Buffer.alloc(layout.apSize, is170 ? 0x50 : 0x51) },
-    { name: 'cp-demo-flash', type: 'CP', start: 0x2d000, bytes: Buffer.alloc(0xa0000, 0x61) },
+    { name: 'ap_bootloader', type: 'BL', start: 0x3000, bytes: Buffer.alloc(0x20000, 0x40 + marker) },
+    { name: 'ap_lierda_app', type: 'AP', start: layout.apStart ?? 0xcd000, bytes: Buffer.alloc(layout.apSize, 0x50 + marker) },
+    { name: 'cp-demo-flash', type: 'CP', start: 0x2d000, bytes: layout.apStart ? Buffer.alloc(0x64000, 0x62) : Buffer.alloc(0xa0000, 0x61) },
   ];
   bases[0].bytes.fill(0xb0, 0x100, 0x100 + 240);
   for (const [index, image] of bases.entries()) {
@@ -102,14 +117,19 @@ export function makeHmFixture(version, pinnedHashes) {
     // Cross a 64 KiB boundary to exercise multiple AGBOOT transfers.
     const bytes = Buffer.alloc(0x10400, is170 ? 0x71 : 0x72);
     bytes.write('app0');
+    if (linked) {
+      bytes.writeUInt32LE(xip + layout.appStart + 0x151, 4);
+      bytes.writeUInt32LE(xip + layout.appStart + 0x18, 8);
+      bytes.writeUInt32LE(xip + layout.appStart + 0x138, 12);
+    }
     bytes.writeUInt32LE(headerLayout.fsStart, 16);
     bytes.writeUInt32LE(headerLayout.fsSize, 20);
     return bytes;
   }
 
-  function firmware(headerLayout = layout) {
+  function firmware(headerLayout = layout, capacity = layout.fsStart - layout.appStart) {
     const app = { name: 'TiRTC_pro_NT26F9D0', type: 'PKGFLXAPP', start: layout.appStart,
-      capacity: 0x2b4000, bytes: application(headerLayout) };
+      capacity, bytes: application(headerLayout) };
     return firmwarePackage('pro-f9', 'EC718HM_PRD', [...bases, app], pinnedHashes);
   }
 
@@ -194,6 +214,7 @@ export function simulateHmFlash(memory, { onImageWritten, external, uid } = {}) 
   let selectedId;
   let imageId;
   let imageHeader;
+  let frameIndex = 0;
   let cursor;
   let saved = false;
   const erased = [];
@@ -208,6 +229,7 @@ export function simulateHmFlash(memory, { onImageWritten, external, uid } = {}) 
   return {
     erased, prepared, written, externalWritten,
     get programming() { return programming; },
+    get writingData() { return programming && selectedId !== headId; },
     markBackupSaved() { saved = true; },
     reply(frame) {
       const code = frame[0];
@@ -272,10 +294,9 @@ export function simulateHmFlash(memory, { onImageWritten, external, uid } = {}) 
           case 0x21: return word(selectedId);
           case 0x31: return data;
           case 0x32:
+            assert.equal(frame[1], frameIndex & 0xff);
             if (selectedId === headId) {
-              assert.equal(data.readUInt32LE(64), imageId);
-              imageHeader = Buffer.from(data);
-              cursor = data.readUInt32LE(68);
+              imageHeader = frameIndex === 0 ? Buffer.from(data) : Buffer.concat([imageHeader, data]);
             } else {
               assert.ok(cursor + data.length <= target.length);
               const chunks = target === memory ? written : externalWritten;
@@ -283,8 +304,17 @@ export function simulateHmFlash(memory, { onImageWritten, external, uid } = {}) 
               data.copy(target, cursor);
               cursor += data.length;
             }
+            frameIndex++;
             break;
-          case 0x3a: selectedId = imageId; break;
+          case 0x3a:
+            if (selectedId === headId) {
+              assert.equal(imageHeader.length, 272);
+              assert.equal(imageHeader.readUInt32LE(64), imageId);
+              cursor = imageHeader.readUInt32LE(68);
+            }
+            frameIndex = 0;
+            selectedId = imageId;
+            break;
           default: assert.fail('Unexpected AGBOOT command ' + code);
         }
       }

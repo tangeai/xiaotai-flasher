@@ -17,6 +17,7 @@ import {
   useLierdaPreflight,
 } from './lierda-ui.jsx';
 import { parseLierdaBaudrate, USB_BAUD } from './lierda-serial.mjs';
+import { canUseLierdaMacUsb } from './lierda-mac.mjs';
 import { bkSettingFields, lierdaManualEntryHelp, lierdaSettingFields, lierdaWriteRates, settingFields } from './settings.mjs';
 import { useWorkbench } from './useWorkbench.js';
 
@@ -998,9 +999,10 @@ export function App() {
   const recoverySha = device?.lierdaRecoveryPackageSha;
   const lierdaPreflight = useLierdaPreflight(lierdaSelection,
     lierda && Boolean(targetBoard) && targetBoard === detectedLierdaBoard,
-    lierdaRelease, recoverySha);
+    lierdaRelease, recoverySha, device?.lierdaMac);
   const pendingLierdaMismatch = pending?.kind === 'lierda' &&
     (pending.targetDevice !== device || !matchesLierdaDevice(pending, device) ||
+      (pending.writePlan.requiresBoardConfirmation && !pending.boardConfirmed) ||
       (recoverySha && pending.input.sha256 !== recoverySha));
 
   useEffect(() => {
@@ -1139,11 +1141,13 @@ export function App() {
           device.capacity,
         );
         const writePlan = getLierdaFlashPlan(device.lierdaProfile, lierdaPreflight.profile, {
-          legacyFullReinstall: device.lierdaLegacyFullReinstall,
+          legacyFullReinstall: device.lierdaLegacyFullReinstall, mac: device.lierdaMac,
         });
         ready = { ...firmware, boardModel: localPackage ? targetBoard.name : board.model, targetDevice: device,
           targetProfile: lierdaPreflight.profile, writePlan, input: lierdaPreflight.input };
-        readinessMessage = t('固件已就绪。');
+        readinessMessage = writePlan.requiresBoardConfirmation
+          ? t('从 @0 切换到 @1 会清空用户数据，请先核对实物板型。', device.lierdaProfile.modempkg, ready.targetProfile.modempkg ?? 'F9D_D')
+          : t('固件已就绪。');
       } catch (error) {
         readinessMessage = error.message;
       }
@@ -1205,7 +1209,7 @@ export function App() {
     });
   }
 
-  function connectDevice(reusePort = false, chooseOther = false) {
+  function connectDevice(reusePort = false, chooseOther = false, useMacUsb = false) {
     userSelected.current = true;
     if (!protocol || catalog.loading) return;
     if (lierda) {
@@ -1214,6 +1218,7 @@ export function App() {
         platform: protocol,
         baudrate: lierdaBaudrate,
         downloadOnly: settings['lierda-before-reset'] === 'manual',
+        useMacUsb,
       }, reusePort, chooseOther);
       return;
     }
@@ -1258,6 +1263,7 @@ export function App() {
   const showResetHint = bk && !device && !busy && !completed;
   const manualLierda = lierda && settings['lierda-before-reset'] === 'manual';
   const selectLierdaDownload = lierda && needsLierdaDownloadPort;
+  const macUsb = lierda && serialAvailable && !manualLierda && canUseLierdaMacUsb();
   return (
     <>
       <header className="app-header">
@@ -1376,6 +1382,13 @@ export function App() {
               >
                 {selectLierdaDownload ? t('选择下载口') : canReconnect ? t('重新连接') : t('连接设备')}
               </button>
+              {macUsb && !selectLierdaDownload && (
+                <button className="btn" type="button" aria-describedby="lierda-port-hint"
+                  disabled={busy || catalog.loading || invalidLierdaBaudrate}
+                  onClick={() => connectDevice(false, false, true)}>
+                  {t('USB 直连')}
+                </button>
+              )}
               {(canReconnect || (lierda && (deviceError || selectLierdaDownload))) && (
                 <button
                   className="btn"
@@ -1401,7 +1414,9 @@ export function App() {
                   ? t('请在浏览器串口列表中选择 Lierda QDLoader Port。')
                   : manualLierda
                     ? t(lierdaManualEntryHelp)
-                    : t('点击「连接设备」自动进入下载模式。若弹出串口窗口，运行中的设备请选择 Mobile AT Interface，已进入下载模式的请选择 QDLoader。')}
+                    : macUsb
+                      ? t('Mac 上找不到 AT 串口时，点「USB 直连」选择运行中的利尔达设备。已进入下载模式时，点「连接设备」选择 QDLoader。')
+                      : t('点击「连接设备」自动进入下载模式。若弹出串口窗口，运行中的设备请选择 Mobile AT Interface，已进入下载模式的请选择 QDLoader。')}
             </p>
           )}
         </section>
@@ -1449,7 +1464,8 @@ export function App() {
               />}
               {lierda && flashBackup && (
                 <button className="btn actions" type="button" disabled={busy} onClick={workbench.downloadFlashBackup}>
-                  {t('下载烧录前备份')}
+                  {device?.lierdaMac && device.lierdaCompatibilityIssue
+                    ? t('下载上次备份（设备未核对）') : t('下载烧录前备份')}
                 </button>
               )}
               {completed && (
@@ -1533,7 +1549,8 @@ export function App() {
       >
         <h2 id="confirm-title">{t('确认烧录')}</h2>
         {pending?.kind === 'lierda' ? (
-          <LierdaFlashSummary firmware={pending} />
+          <LierdaFlashSummary firmware={pending}
+            onConfirmBoard={boardConfirmed => setPending({ ...pending, boardConfirmed })} />
         ) : (
           <>
             {pending && <FlashSummary firmware={pending} chip={device?.chip} />}

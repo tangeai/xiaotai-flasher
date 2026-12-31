@@ -8,6 +8,19 @@ import { verifyLierdaAgentBoot } from './lierda-agentboot.mjs';
 const DOWNLOAD_VENDOR = 0x17d1;
 const DOWNLOAD_PRODUCT = 0x0001;
 const USB_BAUD = 921_600;
+const MAC_WRITE_BYTES = 64;
+// With the 8-byte header and CRC32, one acknowledged AgentBoot frame fits in a 60-byte write.
+const MAC_AGENT_PAYLOAD_BYTES = 48;
+const MAC_DATA_REPLY_MS = 4_800;
+
+export function isLierdaMac(nav = globalThis.navigator) {
+  // A contradictory Windows platform must never enable the Mac transport.
+  const platform = nav?.platform;
+  const reported = nav?.userAgentData?.platform;
+  if (reported && reported !== 'macOS') return false;
+  return platform ? /^(macOS|MacIntel)$/u.test(platform) : reported === 'macOS';
+}
+
 // AgentBoot stores the requested baud rate in units of 100 in a 15-bit field.
 export function parseLierdaBaudrate(value) {
   if (typeof value === 'string' && /^[0-9]+$/u.test(value)) value = Number(value);
@@ -90,8 +103,8 @@ async function withTimeout(task, ms, detail, signal) {
   }
 }
 
-const AT_VENDOR = 0x3505;
-const AT_PRODUCT = 0x0003;
+export const AT_VENDOR = 0x3505;
+export const AT_PRODUCT = 0x0003;
 const AT_BAUD = 115_200;
 const AT_REPLY_LIMIT = 4096;
 const AT_DRAIN_MS = 80;
@@ -165,12 +178,23 @@ function atPortDisconnected(atPort, ports) {
   return typeof atPort.connected === 'boolean' ? !atPort.connected : !ports.includes(atPort);
 }
 
+// A WebUSB AT device never appears in serial.getPorts(). Closing its handle
+// is not evidence of removal. Native serial ports keep the synchronous check.
+function isMacUsbAt(atPort) {
+  return isLierdaMac() && typeof atPort?.usbDisconnected === 'function';
+}
+
+function macUsbDisconnected(atPort) {
+  return withTimeout(atPort.usbDisconnected(), SERIAL_TIMEOUT_MS, '等待 QDLoader 超时。');
+}
+
 export async function selectLierdaDownloadPort(serial, { atPort, previousPorts }, { forceChooser = false } = {}) {
   const previous = new Set(previousPorts.filter(isDownloadPort));
   if (!forceChooser) {
     const ports = await serial.getPorts();
     const candidates = newDownloadPorts(ports, previous);
-    if (candidates.length === 1 && atPortDisconnected(atPort, ports)
+    if (candidates.length === 1
+        && (isMacUsbAt(atPort) ? await macUsbDisconnected(atPort) : atPortDisconnected(atPort, ports))
         && previousDownloadPortsStillConnected(previous, ports)) return candidates[0];
   }
 
@@ -179,7 +203,9 @@ export async function selectLierdaDownloadPort(serial, { atPort, previousPorts }
     throw new LocalizedError('请选择已连接的 Lierda QDLoader 下载口。');
   }
   if (previous.has(selected)) throw new LocalizedError('该下载口在切换前已连接。请选择刚进入下载模式的设备。');
-  if (!atPortDisconnected(atPort, await serial.getPorts())) {
+  const disconnected = isMacUsbAt(atPort)
+    ? await macUsbDisconnected(atPort) : atPortDisconnected(atPort, await serial.getPorts());
+  if (!disconnected) {
     throw new LocalizedError('原 AT 串口尚未断开，请等待设备进入下载模式。');
   }
   return selected;
@@ -354,7 +380,8 @@ export async function waitForLierdaDownloadPort(serial, {
     if (!previousDownloadPortsStillConnected(previous, ports)) return null;
     const candidates = newDownloadPorts(ports, previous);
     if (candidates.length > 1) throw new LocalizedError('检测到多个 QDLoader，请只连接要烧录的设备。');
-    if (atPortDisconnected(atPort, ports) && candidates.length === 1) return candidates[0];
+    if (candidates.length === 1
+        && (isMacUsbAt(atPort) ? await macUsbDisconnected(atPort) : atPortDisconnected(atPort, ports))) return candidates[0];
     await wait(Math.min(QDLOADER_POLL_MS, Math.max(0, deadline - performance.now())));
   }
   signal?.throwIfAborted();
@@ -433,7 +460,8 @@ function crc32(bytes, ...chunks) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function serialIO(reader, writer, baudrate, connectSignal) {
+function serialIO(reader, writer, baudrate, connectSignal, mac) {
+  let macData = false;
   let buffered = EMPTY;
   let pendingRead;
   let transmitUntil = 0;
@@ -451,16 +479,59 @@ function serialIO(reader, writer, baudrate, connectSignal) {
       buffered = EMPTY;
     },
 
-    async write(bytes) {
-      connectSignal?.throwIfAborted();
-      const transmitMs = wireTime(bytes.length);
-      transmitUntil = Math.max(performance.now(), transmitUntil) + transmitMs;
-      await withTimeout(writer.write(bytes), WRITE_TIMEOUT_MS + transmitMs, 'Web Serial 发送超时', connectSignal);
+    async write(bytes, downloadData = false, transfer) {
+      macData = mac && downloadData;
+      if (!mac || (!downloadData && !transfer)) {
+        connectSignal?.throwIfAborted();
+        const transmitMs = wireTime(bytes.length);
+        transmitUntil = Math.max(performance.now(), transmitUntil) + transmitMs;
+        await withTimeout(writer.write(bytes), WRITE_TIMEOUT_MS + transmitMs, 'Web Serial 发送超时', connectSignal);
+        return;
+      }
+      // DLBOOT requests a large frame. Split the USB writes, keeping its checksum and ACK.
+      const step = MAC_WRITE_BYTES;
+      let replyStarted = false;
+      if (transfer) {
+        transfer.length = bytes.length;
+        transfer.sent = 0;
+        if (buffered.length) return;
+        // AgentBoot cannot acknowledge an incomplete frame. Observe the same
+        // read that readExactly will consume, including fragmented replies.
+        const deadline = performance.now() + SERIAL_TIMEOUT_MS;
+        while (true) {
+          pendingRead ??= reader.read();
+          // Never wait for a future reply, but reject one already queued before this write.
+          const queued = await Promise.race([pendingRead, undefined]);
+          if (!queued) break;
+          if (queued.done || queued.value.length) return;
+          pendingRead = undefined;
+          if (performance.now() >= deadline) throw new SerialTimeout('Web Serial 接收超时');
+        }
+        pendingRead.then(() => { replyStarted = true; }, () => { replyStarted = true; });
+      }
+      for (let offset = 0; offset < bytes.length; offset += step) {
+        if (offset) {
+          // Only the ROM path needs multiple USB writes for a single frame.
+          await wait(1);
+        }
+        if (replyStarted) return;
+        connectSignal?.throwIfAborted();
+        const part = step < bytes.length ? bytes.subarray(offset, offset + step) : bytes;
+        const transmitMs = wireTime(part.length);
+        const now = performance.now();
+        if (transfer) {
+          if (transfer.lastWrite !== undefined) transfer.maxGap = Math.max(transfer.maxGap, now - transfer.lastWrite);
+          transfer.lastWrite = now;
+        }
+        transmitUntil = Math.max(now, transmitUntil) + transmitMs;
+        await withTimeout(writer.write(part), WRITE_TIMEOUT_MS + transmitMs, 'Web Serial 发送超时', connectSignal);
+        if (transfer) transfer.sent += part.length;
+      }
     },
 
-    async readExactly(length) {
+    async readExactly(length, timeout = macData ? MAC_DATA_REPLY_MS : SERIAL_TIMEOUT_MS) {
       connectSignal?.throwIfAborted();
-      const deadline = Math.max(performance.now(), transmitUntil) + SERIAL_TIMEOUT_MS + wireTime(length);
+      const deadline = Math.max(performance.now(), transmitUntil) + timeout + wireTime(length);
       while (buffered.length < length) {
         // Keep the same pending read if only the deadline expires. An abandoned
         // read would consume the next response ahead of a new read request.
@@ -468,7 +539,8 @@ function serialIO(reader, writer, baudrate, connectSignal) {
         const { value, done } = await withTimeout(
           pendingRead,
           deadline - performance.now(),
-          'Web Serial 接收超时', connectSignal
+          macData ? localizedMessage('Mac 下载数据应答超时，本段已收到 @0/@1 字节。', buffered.length, length)
+            : 'Web Serial 接收超时', connectSignal
         );
         pendingRead = undefined;
         if (done) {
@@ -532,7 +604,7 @@ async function synchronize(io, word, label) {
   throw new SyncMismatch(localizedMessage('@0 同步失败，最后一次接收 @1', label, lastReply));
 }
 
-async function sendCommand(io, command, payload, { index = 0, lpc = false, agent = false } = {}) {
+async function sendCommand(io, command, payload, { index = 0, lpc = false, agent = false, transfer } = {}) {
   const order = lpc ? 0x4c : 0xcd;
   const inverse = lpc ? 0xb3 : 0x32;
   const downloadData = !lpc && command === ROM_COMMANDS.downloadData;
@@ -557,18 +629,31 @@ async function sendCommand(io, command, payload, { index = 0, lpc = false, agent
 
   // Browser Web Serial does not expose a native per-transaction purge.
   // Discard already buffered input, and fail on an ambiguous command reply.
-  io.discardBufferedInput();
+  if (!transfer) io.discardBufferedInput();
   const label = localizedMessage('@0 命令 0x@1', lpc ? "LPC" : agent ? "AGBOOT" : "DLBOOT", command.toString(16).padStart(2, "0"));
   try {
-    await io.write(frame);
-    if (!lpc) {
+    await io.write(frame, downloadData, transfer);
+    // Mac AgentBoot DATA_HEAD/DATA already wait for a reply on every short frame.
+    if (!lpc && (!transfer || command === ROM_COMMANDS.done)) {
       await wait(2);
     }
     const response = await io.readExactly(RESPONSE_HEADER_LENGTH);
+    const early = transfer && transfer.sent < transfer.length;
     const responseIndex = downloadData ? (index + 1) & 0xff : index;
-    if (response[0] !== command || response[1] !== responseIndex
+    if (early || response[0] !== command || response[1] !== responseIndex
         || response[2] !== order || response[3] !== inverse) {
-      throw new LocalizedError(localizedMessage('回包头与请求不匹配，收到 @0', bytesHex(response, " ")));
+      let detail = bytesHex(response, " ");
+      if (transfer && response[4] && response[5] === 4) {
+        // An error frame may echo four unexpected payload bytes. Capture
+        // only a CRC-checked diagnostic. Never accept it as an ACK or retry.
+        const tail = await io.readExactly(8, 150).catch(() => null);
+        if (tail && wordAt(tail, 4) === crc32(response, tail.subarray(0, 4))) {
+          detail += ' · ' + t('诊断数据 @0（CRC32 已核对）', bytesHex(tail.subarray(0, 4), ' '));
+        }
+      }
+      throw new LocalizedError(early
+        ? localizedMessage('数据帧尚未发完就收到应答，已停发。收到 @0', detail)
+        : localizedMessage('回包头与请求不匹配，收到 @0', detail));
     }
     const responseLength = response[5];
     if (!lpc && responseLength > MAX_ROM_RESPONSE) {
@@ -637,24 +722,32 @@ async function imageInfo(io, imageId, label, log, agent = false) {
   await sendCommand(io, ROM_COMMANDS.verifyImage, EMPTY, options);
 }
 
-async function sendImageData(io, data, agent = false) {
+async function sendImageData(io, data, agent = false, transfer) {
   let offset = 0;
   let index = 0;
+  // Only Mac Flash writes supply transfer. Keep ROM and other platforms' negotiation unchanged.
+  if (transfer) transfer.lastWrite = undefined;
   while (offset < data.length) {
     const remaining = data.length - offset;
-    const sizeResponse = await sendCommand(io, ROM_COMMANDS.dataHead, words(remaining), { agent });
+    const requested = agent && transfer ? Math.min(remaining, MAC_AGENT_PAYLOAD_BYTES) : remaining;
+    if (transfer) {
+      transfer.offset = offset;
+      transfer.length = 0;
+    }
+    const sizeResponse = await sendCommand(io, ROM_COMMANDS.dataHead, words(requested), { agent, transfer });
     if (sizeResponse.length !== 4) {
       throw new LocalizedError('DATA_HEAD 没有返回 4 字节的传输大小');
     }
     const size = wordAt(sizeResponse);
-    if (size === 0 || size > remaining || size > MAX_ROM_DATA_CHUNK) {
+    if (size === 0 || size > requested || size > MAX_ROM_DATA_CHUNK) {
       throw new LocalizedError(localizedMessage('DATA_HEAD 返回无效传输大小 @0', size));
     }
-    await sendCommand(io, ROM_COMMANDS.downloadData, data.subarray(offset, offset + size), { index, agent });
+    await sendCommand(io, ROM_COMMANDS.downloadData, data.subarray(offset, offset + size), { index, agent, transfer });
     offset += size;
     index = (index + 1) & 0xff;
   }
-  await sendCommand(io, ROM_COMMANDS.done, EMPTY, { agent });
+  if (transfer) transfer.length = 0;
+  await sendCommand(io, ROM_COMMANDS.done, EMPTY, { agent, transfer });
 }
 
 async function imageHeader(length, digest, { id, address, baud, controls }) {
@@ -687,7 +780,7 @@ export function flashImageHeader(image) {
 }
 
 // The caller opens the QDLoader port at the selected baud rate and asserts DTR first.
-async function connectAgent(port, agentBytes, log, baudrate = USB_BAUD, signal) {
+async function connectAgent(port, agentBytes, log, baudrate = USB_BAUD, signal, mac = isLierdaMac()) {
   const info = port.getInfo();
   if (info.usbVendorId !== DOWNLOAD_VENDOR || info.usbProductId !== DOWNLOAD_PRODUCT) {
     throw new LocalizedError('请选择 USB 下载口 17D1:0001');
@@ -723,7 +816,7 @@ async function connectAgent(port, agentBytes, log, baudrate = USB_BAUD, signal) 
   };
   try {
     writer = port.writable.getWriter();
-    const io = serialIO(reader, writer, baudrate, signal);
+    const io = serialIO(reader, writer, baudrate, signal, mac);
     let reply;
     try {
       reply = await synchronize(io, ROM_SYNC, 'DLBOOT');
@@ -752,6 +845,7 @@ async function connectAgent(port, agentBytes, log, baudrate = USB_BAUD, signal) 
     }
     log(t('DLBOOT 同步通过 · RX @0', reply.toUpperCase()));
     await imageInfo(io, HEAD_IMAGE, "HEAD", log);
+    if (mac) log(t('Mac 下载口分段发送，每段最多 @0 字节。', MAC_WRITE_BYTES));
     await sendImageData(io, header);
     await synchronize(io, ROM_SYNC, localizedMessage('DLBOOT 镜像头后'));
     await imageInfo(io, AGENT_IMAGE, "AgentBoot", log);

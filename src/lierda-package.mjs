@@ -91,13 +91,14 @@ const pmLiteRelocated = Object.freeze({
   preservedRanges: [lierdaPreservedRanges[0], lierdaPreservedRanges[1], { start: 0x3f1000, end: flashSize }],
 });
 
-function hmProfile(sdkVersion, baseImages, address, fsStart, fsSize) {
+function hmProfile(sdkVersion, baseImages, address, fsStart, fsSize, modempkg) {
   const size = 0x800000;
-  const app = Object.freeze({ name: 'TiRTC_pro_NT26F9D0', address, capacity: 0x2b4000, fsStart, fsSize });
+  const app = Object.freeze({ name: 'TiRTC_pro_NT26F9D0', address, capacity: fsStart - address, fsStart, fsSize });
   return Object.freeze({
     model: 'pro-f9',
     sdkVersion,
-    boardLabel: 'NT26F9D0 Pro (F9D_D)',
+    ...(modempkg && { modempkg }),
+    boardLabel: modempkg ? 'NT26F9D0 (' + modempkg + ')' : 'NT26F9D0 Pro (F9D_D)',
     chip: 'EC718HM',
     product: 'EC718HM_PRD',
     size,
@@ -128,6 +129,67 @@ const hmBootHeadersSha256 = new Map([
   [hm170, 'c29828aacd164ddfa97156ffc79ff96af92ba3a510426b68b5aa455a597d6856'],
   [hm171, '81b66e2963add60971f6349d15175a256cdbf1854596248cb5648fe0137c4820'],
 ]);
+
+// Only macOS sessions opt into additional factory bases and adjustable HM layouts.
+const hmFsEnd = 0x7d7000;
+
+// Source only. NT26F9D0 A/B have a shorter CP than D. All three share the
+// same fuse, factory backup, calibration and platform-info boundaries.
+function hmFactoryBase(modempkg, sdkVersion, { bl, ap, sample, pages }) {
+  const isA = modempkg === 'F9D_A';
+  const images = [
+    { ...ec718hmBaseImages[0], digest: bl, sampleSha: sdkVersion === '1.6.0'
+      ? 'cefd22f2b90691a52142c7c68849de3933f5cc98932380186fa527fe2f8ee6ca' : ec718hmBaseImages[0].sampleSha },
+    { ...ec718hmBaseImages[1], address: 0x091000, capacity: isA ? 0x1c8000 : 0x1f4000,
+      digest: ap, sampleSha: sample },
+    { ...ec718hmBaseImages[2], capacity: 0x064000,
+      digest: 'a613e4ed7bfe17ef52d5ddd97e763af40b5ee87436e27dde4995900068001797',
+      sampleSha: '17223770f3c06cafb0c1a01cddcbda669e807c4843346c27994b024d30c31f5c' },
+  ];
+  // The hibernation area occupies 96 KiB after AP.
+  const address = images[1].address + images[1].capacity + 0x18000;
+  const fsStart = isA ? 0x525000 : 0x551000;
+  const profile = hmProfile(sdkVersion, images, address, fsStart, hmFsEnd - fsStart, modempkg);
+  hmBootHeadersSha256.set(profile, pages);
+  return profile;
+}
+
+const macDeviceBases = [
+  ...bootProfiles,
+  // Factory F9D_A_V0101 and the public OpenKit releases have distinct images.
+  hmFactoryBase('F9D_A', '1.7.0', {
+    bl: '475ca859ed4a0387171f4303b40674eaab133d48732f80a97004e3b7ae0061f1',
+    ap: '5e082463ed766bae73148740b6031f324aedeb6f6f5f4728a3b949c6ed09c1ea',
+    sample: '0da95ffec810edafcc11dfd7412c583f07e618a9b2ad03fe70b04095b511bf24',
+    pages: 'a29d0e573a47c77753a7c3247b35f62eb624ac9c529fc29dfd8fcabc5d6fbfa2',
+  }),
+  hmFactoryBase('F9D_A', '1.7.0', {
+    bl: 'e15ba26d5d7057ae1fd183c7730b9fa2c92a051a603117839f4c8ae784bb2418',
+    ap: '5b051469a33837b989500f67d0b3a24fe26fef7086edca91cd47eecf9fc05a9a',
+    sample: '09319bbe8448ed0c24c43619f5b65419ff3f594ee4c5980ec8a5c201d0f5820c',
+    pages: '8acd7441722fbceff3d8f81e3f7dacbb519da6ca27a4850a8cf0edd30ad5c6d3',
+  }),
+  hmFactoryBase('F9D_B', '1.7.0', {
+    bl: '0982a2bab1fee76ee4fdc106aff9b00cc6f95bc0bfae880559a03434db3af4a9',
+    ap: '5d0bf8b5809664767c99a7eaeb0d55313dae02fe982c7e1e294e0922a96b2763',
+    sample: 'ed0ed35d227a82e61ee335a0be62c34386b674258ac7c61734a218978b52b26a',
+    pages: 'f25fe30c55d5ebc057df01fefd8b16c8ef582e8d05e832bd6ca18826168e5340',
+  }),
+  hmFactoryBase('F9D_A', '1.6.0', {
+    bl: 'f01ca32d9fa452bb764828c9f505ec46edd4a75ff9cfe391fa95a2c37c11ebdb',
+    ap: '17b1c0cedaee35c95cf7b5624f170bde58144d180f5822c2e3306379285f7b11',
+    sample: 'da57003a2c49b2f48a2695c951d6e5e81dec3c60dfc32f54d813b98e82ae23bd',
+    pages: 'd863ca23b3eb17c3b43c106ef909cd43285b93bd97b9305fe5f1fa7ced527548',
+  }),
+  hmFactoryBase('F9D_B', '1.6.0', {
+    bl: 'e6f461ca43316a239184bc73765eda4c710efaa24e48e8447872e8548ecc46ac',
+    ap: 'f5c244e42a7e0c1704b7783f204845142f7d410ce24ab68a9c6d6901f1eb5a53',
+    sample: '8f8975f35a7871c2c268dacdba0223c640037d7a0800f087b70c1f8f44289fb2',
+    pages: 'b01582326962684ea45a6c319024fa5befc4e2ae97709acc8ff99424e8afad38',
+  }),
+];
+const hmLayouts = new Map(macDeviceBases.filter(base => base.chip === 'EC718HM')
+  .map(base => [base.baseImages, new Map([[base.app.fsStart, base]])]));
 
 export async function validateHmBootHeaders(bytes, profile) {
   const expected = hmBootHeadersSha256.get(profile);
@@ -220,7 +282,7 @@ export function getLierdaHardwareProfile(model, sdkVersion) {
   return hardware;
 }
 
-// F9D_D factory NV, fuse mirror and platform information survive a clean install.
+// F9D_A/B/D factory NV, fuse mirror and platform information survive a clean install.
 // BL and AP downloads regenerate the two boot-header sectors. A reinstall
 // must verify their target hashes before resetting the device.
 const hmReinstallEraseRanges = Object.freeze([
@@ -228,7 +290,7 @@ const hmReinstallEraseRanges = Object.freeze([
   Object.freeze({ start: 0x003000, end: 0x023000 }),
   Object.freeze({ start: 0x02d000, end: 0x7e4000 }),
 ]);
-const hmReinstallPreservedRanges = Object.freeze([
+export const hmReinstallPreservedRanges = Object.freeze([
   Object.freeze({ start: 0x002000, end: 0x003000 }),
   Object.freeze({ start: 0x023000, end: 0x02d000 }),
   Object.freeze({ start: 0x7e4000, end: 0x800000 }),
@@ -239,18 +301,22 @@ export const pmReinstallPreservedRanges = Object.freeze([
   Object.freeze({ start: 0x2000, end: 0x3000 }), ...pmLiteRelocated.preservedRanges.slice(1),
 ]);
 
-export function getLierdaFlashPlan(deviceProfile, packageProfile, { legacyFullReinstall = false } = {}) {
+export function getLierdaFlashPlan(deviceProfile, packageProfile, { legacyFullReinstall = false, mac = false } = {}) {
   const supported = profile => hardwareProfiles.includes(profile)
+    || (mac && profile?.chip === 'EC718HM' && hmLayouts.get(profile.baseImages)?.get(profile.app?.fsStart) === profile)
     || ((profile?.model === 'lite' || profile?.model === 'pro-pm')
       && pmLayouts.get(profile.baseImages)?.[profile.model].get(profile.app?.fsStart) === profile);
   if (!supported(deviceProfile) || !supported(packageProfile)
-      || deviceProfile.model !== packageProfile.model) {
+      || deviceProfile.model !== packageProfile.model
+      || (mac && packageProfile.chip === 'EC718HM' && packageProfile.modempkg)) {
     throw new LocalizedError('应用镜像类型与所选利尔达板型不匹配。');
   }
   const sameLayout = deviceProfile === packageProfile;
   const originalLiteLayouts = [ec718pm, pmLiteLarge];
   if ((sameLayout && deviceProfile.model !== 'lite')
-      || (originalLiteLayouts.includes(deviceProfile) && originalLiteLayouts.includes(packageProfile))) {
+      // On Mac, even the original Lite layouts can use the verified APP-only
+      // path below. Keep the original full install on other platforms.
+      || (!mac && originalLiteLayouts.includes(deviceProfile) && originalLiteLayouts.includes(packageProfile))) {
     const { eraseRanges, preservedRanges } = deviceProfile;
     if (deviceProfile.model === 'pro-pm') return { mode: 'pm-pro', eraseRanges, preservedRanges };
     return { mode: deviceProfile.applicationOnly ? 'app' : 'full', eraseRanges, preservedRanges };
@@ -272,15 +338,27 @@ export function getLierdaFlashPlan(deviceProfile, packageProfile, { legacyFullRe
       || (deviceProfile === hm171 && packageProfile === hm170)) {
     return { mode: 'reinstall', eraseRanges: hmReinstallEraseRanges, preservedRanges: hmReinstallPreservedRanges };
   }
+  if (mac && deviceProfile.chip === 'EC718HM') {
+    if (deviceProfile.baseImages === packageProfile.baseImages) {
+      const { address } = packageProfile.app;
+      return { mode: 'reinstall', appOnly: true,
+        eraseRanges: [{ start: address, end: hmFsEnd }],
+        preservedRanges: [{ start: 0, end: address }, { start: hmFsEnd, end: deviceProfile.size }] };
+    }
+    return { mode: 'reinstall', eraseRanges: hmReinstallEraseRanges, preservedRanges: hmReinstallPreservedRanges,
+      requiresBoardConfirmation: Boolean(deviceProfile.modempkg) };
+  }
   throw new LocalizedError('请选择受支持的利尔达板型。');
 }
 
-export function lierdaBootCandidates(digest) {
-  return bootProfiles.filter(({ baseImages }) => baseImages[0].sampleSha === digest);
+export function lierdaBootCandidates(digest, { mac = false, hmHeadersDigest } = {}) {
+  if (!mac) return bootProfiles.filter(({ baseImages }) => baseImages[0].sampleSha === digest);
+  return macDeviceBases.filter(base => base.baseImages[0].sampleSha === digest
+    && (hmHeadersDigest === undefined || hmBootHeadersSha256.get(base) === hmHeadersDigest));
 }
 
-export function matchLierdaBootFingerprint(digest, apDigest) {
-  const candidates = lierdaBootCandidates(digest).filter(({ baseImages }) =>
+export function matchLierdaBootFingerprint(digest, apDigest, options) {
+  const candidates = lierdaBootCandidates(digest, options).filter(({ baseImages }) =>
     apDigest === undefined || baseImages[1].sampleSha === apDigest);
   return candidates.length === 1 ? candidates[0] : undefined;
 }
@@ -328,6 +406,36 @@ export function matchesLierdaApplicationLayout(data, { fsStart, fsSize }) {
   return view.getUint32(16, true) === fsStart && view.getUint32(20, true) === fsSize;
 }
 
+// Check the OpenKit app0 entry and both configuration pointers against this
+// image. A valid FS pair alone could belong to an APP linked at another address.
+function hmApplicationProfile(base, header, imageLength) {
+  const layouts = hmLayouts.get(base.baseImages);
+  if (!layouts || layouts.get(base.app?.fsStart) !== base
+      || !(header instanceof Uint8Array) || header.length < 24) return;
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const { address } = base.app;
+  const fsStart = view.getUint32(16, true);
+  const fsSize = view.getUint32(20, true);
+  if (view.getUint32(0, true) !== 0x30707061 || fsStart <= address || fsStart % 0x1000 !== 0
+      || fsSize < 0x8000 || fsStart + fsSize !== hmFsEnd) return;
+  const mapped = flashBase + address;
+  const end = mapped + (imageLength ?? fsStart - address);
+  const entry = view.getUint32(4, true);
+  const ioMap = view.getUint32(8, true);
+  const cfgMap = view.getUint32(12, true);
+  // OpenKit links .app_header, .iomap and .cfgmap together before .text.
+  // Reject an app0 copied from a higher address even if all pointers fit in APP.
+  if (end > flashBase + fsStart || !(entry & 1) || entry >= end
+      || ioMap % 4 || ioMap < mapped + 24 || ioMap >= mapped + 0x1000
+      || cfgMap % 4 || cfgMap <= ioMap || cfgMap + 4 > entry - 1) return;
+  if (!layouts.has(fsStart)) {
+    const profile = hmProfile(base.sdkVersion, base.baseImages, address, fsStart, fsSize, base.modempkg);
+    hmBootHeadersSha256.set(profile, hmBootHeadersSha256.get(base));
+    layouts.set(fsStart, profile);
+  }
+  return layouts.get(fsStart);
+}
+
 // Both supported F6D_D bases place user-reserved data and FOTA immediately
 // after 0x3e4000. Only the APP/FS boundary within that area is configurable.
 export function getPmApplicationLayout(base, header) {
@@ -359,7 +467,8 @@ function pmProfile(base, layout, model) {
 
 // Both PM products can use the same layout, including the original compact one.
 // Require the installed application's verified product identity on every layout.
-export function matchLierdaDeviceLayout(base, header, appModel) {
+export function matchLierdaDeviceLayout(base, header, appModel, { mac = false } = {}) {
+  if (mac && base.chip === 'EC718HM') return hmApplicationProfile(base, header);
   if (base.chip !== 'EC718PM') return matchesLierdaApplicationLayout(header, base.app) ? base : undefined;
   const layout = getPmApplicationLayout(base, header);
   if (!layout) return undefined;
@@ -387,7 +496,7 @@ async function checkApplication(data, hardware, name) {
   }
 }
 
-export async function parseLierdaPackage(input, { model, stage, filename, sha256: expectedSha } = {}) {
+export async function parseLierdaPackage(input, { model, stage, filename, sha256: expectedSha, mac = false } = {}) {
   if (stage !== 'app') throw new LocalizedError('所选利尔达板型需要应用固件包。');
   const pmPro = model === 'pro-pm';
   const boardProfile = getLierdaHardwareProfile(model);
@@ -444,6 +553,13 @@ export async function parseLierdaPackage(input, { model, stage, filename, sha256
     const length = view.getUint32(offset + 76, true);
     const end = start + length;
     const data = bytes.subarray(start, end);
+    if (mac && image.role === 'APP' && boardProfile.chip === 'EC718HM') {
+      const layout = hmApplicationProfile(profile, data, data.length);
+      if (!layout || layout.app.capacity !== capacity) {
+        throw new LocalizedError('应用镜像标识或文件系统布局与所选型号分区不匹配。');
+      }
+      profile = layout;
+    }
     if (image.role === 'APP' && boardProfile.chip === 'EC718PM') {
       const layout = getPmApplicationLayout(profile, data);
       if (!layout || layout.capacity !== capacity) {
