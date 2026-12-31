@@ -45,7 +45,7 @@ const initialState = {
   complete: false,
 };
 
-export function useWorkbench() {
+export function useWorkbench(monitorSerial = serial) {
   const [view, setView] = useState(initialState);
   const flash = useRef(null);
   const retryPort = useRef(null);
@@ -506,7 +506,7 @@ export function useWorkbench() {
         await releaseMonitor();
         return;
       }
-      const port = await serial.requestPort();
+      const port = await monitorSerial.requestPort();
       if (platform === 'lierda' && isDownloadPort(port)) {
         throw new LocalizedError('请选择运行中的 Lierda At Port。');
       }

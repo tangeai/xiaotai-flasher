@@ -13,6 +13,7 @@ import { canonicalBoardSlug } from '../src/catalog.mjs';
 import { lierdaBoardForLink } from '../src/lierda-boards.mjs';
 import { chips } from '../src/chips.mjs';
 import { collectLierdaBoards } from './import-lierda.mjs';
+import { checkFirmwareCatalog } from './check-firmware-catalog.mjs';
 import curatedCatalog from '../boards.json' with { type: 'json' };
 
 const apiRoot = 'https://api.github.com/repos/';
@@ -458,6 +459,12 @@ function preservePublishedBins(generated, previousBoards) {
   const boards = new Map(generated.map(board => [board.slug, board]));
   const published = [];
   for (const previous of previousBoards) {
+    if (previous.slug === 'openluat-air780ehv' && previous.platform === 'openluat') {
+      // Preserve the manually maintained catalog without importing it as an ESP BIN.
+      published.push(previous);
+      boards.delete(previous.slug);
+      continue;
+    }
     if (lierdaBoardForLink(previous.slug)) continue;
     const curated = curatedCatalog.boards.find(board =>
       board.slug === previous.slug && board.chip === previous.chip);
@@ -523,16 +530,49 @@ async function collectBinBoards(firmware, temporary, includePrerelease, previous
   return preservePublishedBins(catalog.boards, previousBoards);
 }
 
+// Both catalog writers must isolate a malformed manual entry before checking
+// the shared catalog. Do not relax validation for the automatic feeds.
+export function catalogForSync(original) {
+  if (!Array.isArray(original?.boards) ||
+      (original.platforms !== undefined && !Array.isArray(original.platforms))) return original;
+  const air = original.boards.filter(row => row?.slug === 'openluat-air780ehv');
+  const groups = original.platforms?.filter(row => row?.platform === 'openluat');
+  if (!air.length && !groups?.length) return original;
+  try {
+    if (air.some(row => row.platform !== 'openluat' || row.chip !== 'EC718HM' || row.flash_bytes !== 8388608)) {
+      throw new Error('Air780EHV 板型或容量不符。');
+    }
+    if (!groups && air[0]?.platform_name) platformDefinitions(air);
+    checkFirmwareCatalog({ boards: air, platforms: groups ?? curatedCatalog.platforms });
+    return original;
+  } catch (error) {
+    console.warn('[WARN] 已隔离合宙目录错误：' + error.message);
+    const boards = original.boards.filter(row => row?.slug !== 'openluat-air780ehv');
+    const catalog = { ...original, boards };
+    if (groups && !boards.some(row => row?.platform === 'openluat')) {
+      catalog.platforms = original.platforms.filter(row => row?.platform !== 'openluat');
+    }
+    return catalog;
+  }
+}
+
+export async function backupInvalidAirCatalog(path) {
+  const backup = path + '.openluat-' + Date.now() + '.bak';
+  await writeFile(backup, await readFile(path), { flag: 'wx', mode: 0o600 });
+  console.warn('[WARN] 已备份合宙条目有误的原始目录：' + backup);
+}
+
 async function previousCatalog(path) {
   let contents;
   try {
     contents = await readFile(path, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') return { boards: [] };
+    if (error.code === 'ENOENT') return { catalog: { boards: [] } };
     throw error;
   }
   try {
-    const catalog = JSON.parse(contents.replace(/^\uFEFF/u, ''));
+    const original = JSON.parse(contents.replace(/^\uFEFF/u, ''));
+    const catalog = catalogForSync(original);
     const { boards } = catalog;
     if (catalog.platforms !== undefined) platformDefinitions(catalog.platforms);
     if (!Array.isArray(boards) || !boards.every(board =>
@@ -540,17 +580,17 @@ async function previousCatalog(path) {
       new Set(boards.map(board => board.slug)).size !== boards.length) {
       throw new Error('缺少有效的板卡或版本列表。');
     }
-    return catalog;
+    return { catalog, original };
   } catch (error) {
     console.warn('[WARN] 已有 boards.json 无法解析，将在所有来源同步成功后重建：' + error.message);
-    return null;
+    return { catalog: null };
   }
 }
 
 export async function generateCatalog(output, includePrerelease = false) {
   const firmware = join(output, 'firmware');
   const path = join(output, 'boards.json');
-  const previous = await previousCatalog(path);
+  const { catalog: previous, original } = await previousCatalog(path);
   const previousBoards = previous?.boards ?? [];
   await mkdir(firmware, { recursive: true });
   const temporary = await mkdtemp(join(output, '.catalog-'));
@@ -585,9 +625,10 @@ export async function generateCatalog(output, includePrerelease = false) {
       const platforms = Array.from(names, ([platform, platform_name]) => ({ platform, platform_name }));
       platformDefinitions(platforms);
       const catalog = { platforms, boards };
-      if (JSON.stringify(previous) !== JSON.stringify(catalog)) {
+      if (JSON.stringify(original) !== JSON.stringify(catalog)) {
         const staged = join(temporary, 'boards.json');
         await writeFile(staged, JSON.stringify(catalog, null, 2) + '\n');
+        if (original && previous !== original) await backupInvalidAirCatalog(path);
         await rename(staged, path);
       }
     }

@@ -190,12 +190,22 @@ async function readJSON(url, signal, siteOrigin) {
   return { data: await response.json(), url: response.url || url.href };
 }
 
-export async function loadBoardCatalog(configURL, signal) {
+export async function loadBoardCatalog(configURL, signal, { openluat = false } = {}) {
   const siteOrigin = new URL(configURL).origin;
   const config = await readJSON(configURL, signal, siteOrigin);
   const catalogURL = linkedURL(config.data?.boards_url, config.url);
-  const catalog = await readJSON(catalogURL, signal, siteOrigin);
-  return publishedCatalog(catalog.data, catalog.url);
+  const { data, url } = await readJSON(catalogURL, signal, siteOrigin);
+  // The Air780EHV workbench has its own route. Isolate its rows before validation
+  // so a bad Air release cannot disable another board or change the default group.
+  if (!Array.isArray(data?.boards)) return publishedCatalog(data, url);
+  const isAir = row => row?.slug === 'openluat-air780ehv' ||
+    (row?.platform === 'openluat' && !flashProtocol(row));
+  const boards = data.boards.filter(row => isAir(row) === openluat);
+  let platforms = data.platforms;
+  if (Array.isArray(platforms) && (openluat || !boards.some(row => row?.platform === 'openluat'))) {
+    platforms = platforms.filter(row => (row?.platform === 'openluat') === openluat);
+  }
+  return publishedCatalog({ boards, platforms }, url);
 }
 
 export async function loadBoards(configURL, signal) {

@@ -8,3 +8,9 @@ releases/
 # Only the runtime loader belongs in the public Lierda assets directory.
 /public/lierda/*
 !/public/lierda/agentboot-ec718pm-usb.bin
+
+# OpenLuat application firmware lives in board-catalog/, outside the web build.
+/public/openluat/*
+!/public/openluat/ec718m-usb.bin
+!/public/openluat/LICENSE-luatos-cli.txt
+!/public/openluat/firmware-NOTICE.txt
