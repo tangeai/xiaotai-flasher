@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { publishFirmware, selectImages } from '../scripts/sync-firmware.mjs';
 
-const repo = 'tangeai/xiaotai-esp32';
+const repo = 'tangeai/xiaotai';
 const data = Buffer.from('firmware');
 const sha256 = createHash('sha256').update(data).digest('hex');
 
@@ -23,6 +23,8 @@ test('selects modern, historical and dated images using model aliases and the hi
   const full = 'xiaotai-cores3-lite-v1.2.3-full-16MB.bin';
   const cases = [
     ['v1.2.3_waveshare-p4-rev3_idf6.10_merged.bin', 'v1.2.3_waveshare-esp32p4-3.5_merged.bin'],
+    ['v3.0.0_lckfb-szpi-esp32s3_merged.bin', 'v3.0.0_lckfb-esp32s3_merged.bin'],
+    ['v3.0.0_waveshare-esp32-p4-wifi6-touch-lcd-3-5_merged.bin', 'v3.0.0_waveshare-esp32p4-3.5_merged.bin'],
     [full, 'v1.2.3_m5stack-esp32s3-cores3-lite_merged.bin'],
     ['v0.4.0_szpi-s3_idf6.0_merged.bin', 'v0.4.0_lckfb-esp32s3_merged.bin'],
     ['v0.4.0_wt99p461-s1-1v1_idf6.0_merged.bin', 'v0.4.0_qiming-esp32p4_merged.bin'],
@@ -66,7 +68,7 @@ test('publishes two stable releases, reuses snapshots and keeps older firmware f
   const next = await sync();
   assert.notEqual(next, first);
   const board = (await read()).boards.find(b => b.slug === 'qiming-esp32p4');
-  assert.deepEqual(board.releases.map(r => r.version), ['v1.2.0 · xiaotai-esp32', 'v1.1.0 · xiaotai-esp32']);
+  assert.deepEqual(board.releases.map(r => r.version), ['v1.2.0 · xiaotai', 'v1.1.0 · xiaotai']);
   assert.equal(board.releases[0].recommended, true);
   assert.deepEqual(await readFile(join(root, 'firmware/v1.0.0_qiming-esp32p4_merged.bin')), data);
   const current = await readFile(live);
@@ -93,7 +95,8 @@ test('failed verification preserves the catalog and a retry publishes validated 
 test('recovers archived C3 images and rejects missing previously published files', async t => {
   const name = 'xiaotai-mz28-1.0.0-full-8MB.bin';
   const { root, dir, read, live } = await fixture(t, [{ slug: 'mz28', chip: 'ESP32-C3', releases: [
-    { status: 'published', sha256, version: 'v1.0.0 · xiaotai-esp32', bin_url: './firmware/' + name },
+    { status: 'published', sha256, version: 'v1.0.0 · xiaotai', bin_url: './firmware/' + name,
+      source_url: 'https://github.com/' + repo + '/releases/download/v1.0.0/' + name },
   ] }]);
   const archive = join(dir, 'releases/backup/firmware');
   await mkdir(archive, { recursive: true });
@@ -112,31 +115,54 @@ test('recovers archived C3 images and rejects missing previously published files
   assert.deepEqual(await readFile(live), before);
 });
 
+test('ESP32 only syncs from xiaotai and never restores retired sources', async t => {
+  const retired = 'tangeai/xiaotai-esp32';
+  const name = 'v0.5.3_qiming-esp32p4_merged.bin';
+  const old = { status: 'published', sha256, version: 'v0.5.3 · xiaotai-esp32', bin_url: './firmware/' + name };
+  const { root, read } = await fixture(t, [{ slug: 'qiming-esp32p4', chip: 'ESP32-P4', releases: [
+    old, { ...old, version: 'v0.5.3 · xiaotai', source_url: 'https://github.com/' + retired + '/releases/download/v0.5.3/' + name },
+  ] }]);
+  const legacy = release('v0.5.3', [name], '10', retired);
+  assert.deepEqual([...selectImages(retired, [legacy])], []);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.ok(url.startsWith('https://github.com/' + repo + '/releases/download/'));
+    return new Response(data);
+  });
+  await publishFirmware(root, async source => {
+    requests.push(source);
+    return source === repo ? [release('v3.0.0', ['v3.0.0_lckfb-szpi-esp32s3_merged.bin'], '12')] : [];
+  });
+  assert.deepEqual(requests, [repo, 'tangeai/xiaotai-lierda']);
+  const { boards } = await read();
+  assert.deepEqual(boards[0].releases, []);
+  assert.equal(boards[1].releases[0].version, 'v3.0.0 · xiaotai');
+});
+
 test('partial releases update only boards with new packages and keep previous versions for other boards', async t => {
-  const xiaotai = 'tangeai/xiaotai';
   const r100 = release('v1.0.0', [
     'v1.0.0_lckfb-bk7258_all-app.bin',
     'v1.0.0_mgkfb-bk7258_all-app.bin',
     'v1.0.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin',
     'v1.0.0_lckfb-esp32s3_merged.bin',
-  ], '10', xiaotai);
+  ], '10');
   const r120 = release('v1.2.0', [
     'v1.2.0_lckfb-bk7258_all-app.bin',
     'v1.2.0_mgkfb-bk7258_all-app.bin',
     'v1.2.0_waveshare-esp32p4-touch-lcd-43c-v10_merged.bin',
     'v1.2.0_lckfb-esp32s3_merged.bin',
-  ], '12', xiaotai);
+  ], '12');
   const r215 = release('v2.1.5', [
     'v2.1.5_lckfb-bk7258_all-app.bin',
     'v2.1.5_mgkfb-bk7258_all-app.bin',
-  ], '15', xiaotai);
+  ], '15');
   const r216 = release('v2.1.6', [
     'v2.1.6_lckfb-bk7258_all-app.bin',
     'v2.1.6_mgkfb-bk7258_all-app.bin',
-  ], '16', xiaotai);
+  ], '16');
 
   // Per-board selection keeps latest 2 for every board even across partial releases.
-  const picked = [...selectImages(xiaotai, [r100, r120, r215, r216])].map(i => i.filename);
+  const picked = [...selectImages(repo, [r100, r120, r215, r216])].map(i => i.filename);
   assert.deepEqual(picked, [
     'v2.1.6_lckfb-bk7258_all-app.bin',
     'v2.1.6_mgkfb-bk7258_all-app.bin',
@@ -151,10 +177,8 @@ test('partial releases update only boards with new packages and keep previous ve
   // Even when only the partial release is returned upstream, existing boards keep their prior versions.
   const { root, read } = await fixture(t);
   t.mock.method(globalThis, 'fetch', async () => new Response(data));
-  const esp = [release('v0.5.3', ['v0.5.3_lckfb-esp32s3_merged.bin'], '11', repo)];
   let archiveReleases = [r100, r120];
-  const sync = () => publishFirmware(root, async source =>
-    source === repo ? esp : source === xiaotai ? archiveReleases : []);
+  const sync = () => publishFirmware(root, async source => source === repo ? archiveReleases : []);
   await sync();
 
   archiveReleases = [r216];
@@ -164,11 +188,11 @@ test('partial releases update only boards with new packages and keep previous ve
   assert.deepEqual(versions('lckfb-bk7258'), ['v2.1.6 · xiaotai']);
   assert.deepEqual(versions('mgkfb-bk7258'), ['v2.1.6 · xiaotai']);
   assert.deepEqual(versions('waveshare-p4-4.3'), ['v1.2.0 · xiaotai', 'v1.0.0 · xiaotai']);
-  assert.deepEqual(versions('lckfb-esp32s3'), ['v0.5.3 · xiaotai-esp32', 'v1.2.0 · xiaotai', 'v1.0.0 · xiaotai']);
+  assert.deepEqual(versions('lckfb-esp32s3'), ['v1.2.0 · xiaotai', 'v1.0.0 · xiaotai']);
   assert.equal(catalog.boards.find(b => b.slug === 'waveshare-p4-4.3').releases[0].recommended, true);
   assert.deepEqual(
     catalog.boards.find(b => b.slug === 'lckfb-esp32s3').releases.map(r => Boolean(r.recommended)),
-    [true, false, false],
+    [true, false],
   );
 });
 
@@ -188,12 +212,12 @@ test('sync keeps manually published Air780EHV releases and never counts them as 
   assert.equal(boards[1].releases[0].recommended, true);
 });
 
-test('invalid manual Air entries cannot block any of the three automatic feeds', async t => {
+test('invalid manual Air entries cannot block either automatic feed', async t => {
   const air = { slug: 'openluat-air780ehv', platform: 'openluat', model: 'Air780EHV', chip: 'EC718HM', flash_bytes: 8388608, releases: [] };
   const platforms = ['esp32', 'bk7258', 'lierda', 'openluat'].map(platform => ({ platform, platform_name: platform }));
-  const files = new Map([[repo, 'qiming-esp32p4_merged.bin'], ['tangeai/xiaotai', 'lckfb-bk7258_all-app.bin'],
-    ['tangeai/xiaotai-lierda', 'lierda-ec718hm-pro.binpkg']]);
-  const feeds = async source => [release('v1.2.3', ['v1.2.3_' + files.get(source)], '11', source)];
+  const feeds = async source => [release('v1.2.3', source === repo
+    ? ['v1.2.3_qiming-esp32p4_merged.bin', 'v1.2.3_lckfb-bk7258_all-app.bin']
+    : ['v1.2.3_lierda-ec718hm-pro.binpkg'], '11', source)];
   t.mock.method(globalThis, 'fetch', async () => new Response(data));
   for (const bad of [
     { boards: [{ ...air, releases: [{ version: '0.1.0', status: 'published', bin_url: './firmware/air.binpkg', sha256: 'bad' }] }] },

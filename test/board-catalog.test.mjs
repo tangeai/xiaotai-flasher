@@ -16,6 +16,10 @@ test('the manual firmware catalog loads and uses the Nginx BIN paths', () => {
   for (const board of catalog.boards) {
     for (const release of board.releases) {
       if (release.status !== 'published') continue;
+      if (board.platform === 'esp32') {
+        assert.ok(release.source_url.startsWith('https://github.com/tangeai/xiaotai/releases/download/'));
+        assert.match(release.version, / · xiaotai$/);
+      }
       assert.match(release.sha256, /^[a-f0-9]{64}$/);
       const hardware = lierdaBoards.find(({ slug }) => slug === board.slug);
       if (hardware) {
@@ -99,11 +103,11 @@ test('cancels an in-progress firmware download when the device disconnects', asy
 });
 
 test('displays the current prerelease label for older external catalogs', () => {
-  const release = { version: 'v1.5.0 · xiaotai-esp32（体验版）', status: 'published',
+  const release = { version: 'v1.5.0 · xiaotai（体验版）', status: 'published',
     bin_url: './firmware/example.bin', sha256: 'a'.repeat(64) };
   const board = { slug: 'sample', model: 'sample', chip: 'ESP32', releases: [release] };
   const [loaded] = publishedBoards({ boards: [board] }, 'https://example.com/boards.json');
-  assert.equal(loaded.versions[0].version, 'v1.5.0 · xiaotai-esp32（测试版）');
+  assert.equal(loaded.versions[0].version, 'v1.5.0 · xiaotai（测试版）');
 });
 
 test('the CoreS3-Lite display variant resolves to the same catalog board', () => {

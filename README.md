@@ -80,11 +80,11 @@ ESP32 完整 BIN 写入前会检查启动镜像、分区表及对应芯片的应
 
 默认从 `./board-catalog/boards.json` 读取固件。通过安装脚本部署后，修改部署根目录下的 `boards-source.json` 并执行 `update`。独立静态托管时，可直接修改站点中的 `boards-source.json`。
 
-本地按板型命名规则同步三个仓库的 Release，可运行 `npm run sync:firmware`。详见[本地固件目录同步规则](docs/firmware-sync.md)。
+本地按板型命名规则同步两个仓库的 Release，可运行 `npm run sync:firmware`。详见[本地固件目录同步规则](docs/firmware-sync.md)。
 
 ### 帮助中的固件同步入口
 
-运行 `npm run dev` 或 `npm run preview` 后，打开右上角「常见问题」，点击「不是最新固件？」。工作台在后台同步三个仓库最近两个正式 Release，完成后自动刷新版本列表。关闭帮助窗口可以继续操作。
+运行 `npm run dev` 或 `npm run preview` 后，打开右上角「常见问题」，点击「不是最新固件？」。工作台在后台同步两个仓库最近两个正式 Release，完成后自动刷新版本列表。关闭帮助窗口可以继续操作。
 
 生产服务器使用 Node.js。配置站内目录 `./board-catalog/boards.json` 或 `/web-flasher/board-catalog/boards.json` 后，运行以下命令快进更新仓库、构建并发布前端、安装或重启同步服务，并检查本机 API。脚本需要 root 权限。
 
@@ -106,7 +106,7 @@ sudo /opt/xiaotai-flasher/deploy-prod.sh update
 
 ### 从 GitHub Releases 生成目录
 
-在仓库根目录运行以下命令。生成器读取 `tangeai/xiaotai-esp32`、`tangeai/xiaotai` 和 `tangeai/xiaotai-lierda` 的 Release，生成 ESP32、BK7258、利尔达 Lite 和 Pro 共用的目录。
+在仓库根目录运行以下命令。生成器读取 `tangeai/xiaotai` 和 `tangeai/xiaotai-lierda` 的 Release，生成 ESP32、BK7258、利尔达 Lite 和 Pro 共用的目录。
 
 ```bash
 node scripts/generate-boards.mjs --output-dir ./releases/board-catalog
@@ -114,7 +114,7 @@ node scripts/generate-boards.mjs --output-dir ./releases/board-catalog
 
 输出包含 `boards.json` 和 `firmware/`。将两者一起发布到同一 HTTPS 目录，再把 `boards_url` 指向生成的 `boards.json`。固件地址使用相对路径，由目录所在站点提供下载。站点与工作台不同源时，为 JSON 和固件文件配置 CORS。
 
-默认从 GitHub 导入正式版。对于已上线的 ESP32 和 BK7258 固件，如果仓库的 `boards.json` 也把同一下载路径、同一 SHA-256 的镜像列为已发布，目录同步会保留该版本。显式加 `--include-prerelease` 可收录 ESP32、BK7258 和 Lite 的预发布版，页面标注测试版并优先推荐正式版。Pro 在线目录仅收录正式版。ESP32 的同一板型在两个仓库都有正式版时，优先推荐 `xiaotai-esp32` 的最新发布。生成器复用已校验的文件，先准备固件，再原子替换 `boards.json`。某个来源同步失败时，保留该来源上次发布的记录，已校验的其他来源可以更新，命令返回失败。GitHub API 限流时可提供 `GITHUB_TOKEN`。
+默认从 GitHub 导入正式版。对于已上线的 ESP32 和 BK7258 固件，如果仓库的 `boards.json` 也把同一下载路径、同一 SHA-256 的镜像列为已发布，目录同步会保留该版本。显式加 `--include-prerelease` 可收录 ESP32、BK7258 和 Lite 的预发布版，页面标注测试版并优先推荐正式版。Pro 在线目录仅收录正式版。ESP32 只收录 `tangeai/xiaotai` 的完整镜像。未匹配到固件的板型不会恢复其他仓库的旧版本。生成器复用已校验的文件，先准备固件，再原子替换 `boards.json`。某个来源同步失败时，保留该来源上次发布的记录，已校验的其他来源可以更新，命令返回失败。GitHub API 限流时可提供 `GITHUB_TOKEN`。
 
 ### 板卡 JSON 格式
 
@@ -133,9 +133,10 @@ node scripts/generate-boards.mjs --output-dir ./releases/board-catalog
       "chip": "ESP32-S3",
       "releases": [
         {
-          "version": "v0.3.0 · xiaotai-esp32",
-          "bin_url": "./firmware/xiaotai-szpi-s3-v0.3.0-full-16MB.bin",
-          "sha256": "b368c59e5c300b9b7f021baa1c66aa34c1a12b5e00d6e2529f1dabd0a2ef3159",
+          "version": "v3.0.0 · xiaotai",
+          "bin_url": "./firmware/v3.0.0_lckfb-esp32s3_merged.bin",
+          "source_url": "https://github.com/tangeai/xiaotai/releases/download/v3.0.0/v3.0.0_lckfb-szpi-esp32s3_merged.bin",
+          "sha256": "8807144b788b7c7bcff82da2931e3ac288f667052e566bc5e4faddb09cd2a669",
           "status": "published",
           "recommended": true
         }
@@ -279,7 +280,7 @@ ESP32、BK7258 和利尔达发布新固件时，沿用工作台原有的统一�
 sudo /opt/xiaotai-flasher/deploy-prod.sh catalog
 ```
 
-工作台从 `boards-source.json` 指向的同一份 `boards.json` 读取各平台版本，同步服务为上述三个发布来源推荐最新正式版。利尔达固件还会校验模组、底包及应用分区。在线目录不可用时，可选择本地固件。
+工作台从 `boards-source.json` 指向的同一份 `boards.json` 读取各平台版本，同步服务为上述两个发布来源推荐最新正式版。利尔达固件还会校验模组、底包及应用分区。在线目录不可用时，可选择本地固件。
 
 旧部署若有 `catalog-lite` 定时任务，它仍只刷新旧版 Lite 目录。统一的 `catalog` 任务生效后即可移除旧任务。
 

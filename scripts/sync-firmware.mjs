@@ -5,14 +5,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import seed from '../boards.json' with { type: 'json' };
 import { checkFirmwareCatalog } from './check-firmware-catalog.mjs';
-import { backupInvalidAirCatalog, catalogForSync, listReleases, mirrorImage, validCachedImage } from './generate-boards.mjs';
+import { backupInvalidAirCatalog, catalogForSync, fromMainRepo, listReleases, mainRepo, mirrorImage, validCachedImage } from './generate-boards.mjs';
 
-const repos = ['tangeai/xiaotai-esp32', 'tangeai/xiaotai', 'tangeai/xiaotai-lierda'];
+const lierdaRepo = 'tangeai/xiaotai-lierda';
+const repos = [mainRepo, lierdaRepo];
+const boardRepo = board => board.platform === 'lierda' ? lierdaRepo : mainRepo;
 const defaultDir = fileURLToPath(new URL('../board-catalog', import.meta.url));
 const aliases = {
-  'lckfb-esp32s3': ['szpi-s3'],
+  'lckfb-esp32s3': ['szpi-s3', 'lckfb-szpi-esp32s3'],
   'm5stack-esp32s3-cores3-lite': ['m5stack-cores3-lite', 'cores3-lite', 'm5stack-cores3-lite_ili9342c'],
-  'waveshare-p4-3.5': ['waveshare-esp32p4-3.5', 'waveshare-p4-rev3'],
+  'waveshare-p4-3.5': ['waveshare-esp32p4-3.5', 'waveshare-p4-rev3', 'waveshare-esp32-p4-wifi6-touch-lcd-3-5'],
   'waveshare-p4-4.3': ['waveshare-esp32p4-4.3', 'waveshare-esp32p4-touch-lcd-43c-v10'],
   'qiming-esp32p4': ['wt99p461-s1-1v1'],
   'xmini-esp32c3': ['xmini-c3-v3'],
@@ -42,7 +44,7 @@ function identify(repo, release, name) {
   }
   const board = byName.get(key);
   if (!board || suffix !== { esp32: '_merged.bin', bk7258: '_all-app.bin', lierda: '.binpkg' }[board.platform]) return;
-  if ((repo === repos[0] && board.platform !== 'esp32') || ((repo === repos[2]) !== (board.platform === 'lierda'))) return;
+  if (repo !== boardRepo(board)) return;
   for (const row of (release.body ?? '').split('\n')) {
     if (!row.startsWith('|') || !row.includes('`' + name + '`')) continue;
     const sdk = /\|\s*(\d+\.\d+\.\d+)\s*\|/.exec(row)?.[1];
@@ -120,15 +122,6 @@ async function* archiveFiles(dir, names) {
   }
 }
 
-function releaseRepo(old, board) {
-  if (board.platform === 'lierda') return repos[2];
-  const fromUrl = /^https:\/\/github\.com\/(tangeai\/[^/]+)\//.exec(old.source_url ?? '')?.[1];
-  if (repos.includes(fromUrl)) return fromUrl;
-  const repoName = old.version?.split(' · ')[1]?.replace(/（测试版）$/, '');
-  if (repoName && repos.includes('tangeai/' + repoName)) return 'tangeai/' + repoName;
-  return board.platform === 'bk7258' ? repos[1] : repos[0];
-}
-
 async function restoreArchive(old, board, repo, directory, stage, live) {
   const name = basename(old.bin_url);
   const identity = identify(repo, {}, name);
@@ -154,11 +147,7 @@ async function restoreArchive(old, board, repo, directory, stage, live) {
       continue;
     }
     if (path !== target) await installCopy(path, target, join(stage, identity.filename), image);
-    const [tag, repository] = old.version.split(' · ');
-    const source = ['xiaotai-esp32', 'xiaotai-esp32（测试版）'].includes(repository)
-      ? 'https://github.com/' + repos[0] + '/releases/download/' + encodeURIComponent(tag) + '/' + encodeURIComponent(name)
-      : old.bin_url;
-    return { ...old, bin_url: './firmware/' + identity.filename, source_url: old.source_url ?? source };
+    return { ...old, bin_url: './firmware/' + identity.filename, source_url: old.source_url ?? old.bin_url };
   }
   const message = '找不到通过校验的本地归档：' + name;
   if (live) throw new Error(message);
@@ -179,21 +168,21 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
     const board = byName.get(old.slug);
     if (!board) { console.warn('跳过未匹配的本地板型 ' + old.slug); continue; }
     if (boards.has(board.slug) || board.chip !== old.chip) throw new Error('板型重复或芯片不一致：' + old.slug);
-    // OpenLuat is published manually. None of the three Release feeds owns it.
+    // OpenLuat is published manually. Neither Release feed owns it.
     if (board.slug === 'openluat-air780ehv') {
       boards.set(board.slug, old);
       continue;
     }
     boards.set(board.slug, { ...old, platform: old.platform ?? board.platform, slug: board.slug, model: board.model, releases: [] });
-    history.set(board.slug, new Map(old.releases.map(r => [r.sha256, r])));
-    previousReleases.set(board.slug, old.releases);
+    const prior = board.platform === 'esp32' ? old.releases.filter(fromMainRepo) : old.releases;
+    history.set(board.slug, new Map(prior.map(r => [r.sha256, r])));
+    previousReleases.set(board.slug, prior);
   }
   const firmware = join(directory, 'firmware');
   await mkdir(firmware, { recursive: true });
   const stage = await mkdtemp(join(directory, '.sync-'));
   try {
     const jobs = new Map();
-    const syncedByBoardRepo = new Map();
     for (const repo of repos) {
       console.log('正在检查 Release：' + repo);
       for (const image of selectImages(repo, await releasesFor(repo, false))) {
@@ -211,9 +200,7 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
           bin_url: './firmware/' + image.filename, source_url: url, sha256 };
         delete entry.recommended;
         if (board.platform === 'lierda') Object.assign(entry, { version: image.version, source_filename: asset.name, byte_length: asset.size });
-        const key = board.slug + '\0' + repo;
-        if (!syncedByBoardRepo.has(key)) syncedByBoardRepo.set(key, []);
-        syncedByBoardRepo.get(key).push(entry);
+        boards.get(board.slug).releases.push(entry);
         jobs.set(image.filename, { image: { ...image, url, bytes: asset.size, sha256 }, old });
       }
     }
@@ -226,15 +213,9 @@ export async function publishFirmware(directory, releasesFor = listReleases) {
     for (const result of results) if (result.status === 'rejected') throw result.reason;
     for (const row of boards.values()) {
       if (row.slug === 'openluat-air780ehv') continue;
-      const prior = previousReleases.get(row.slug) ?? [];
-      for (const repo of repos) {
-        const fresh = syncedByBoardRepo.get(row.slug + '\0' + repo);
-        if (fresh?.length) {
-          row.releases.push(...fresh);
-          continue;
-        }
-        for (const old of prior) {
-          if (releaseRepo(old, row) !== repo) continue;
+      if (!row.releases.length) {
+        const repo = boardRepo(byName.get(row.slug));
+        for (const old of previousReleases.get(row.slug) ?? []) {
           if (row.releases.some(r => r.version === old.version || r.bin_url === old.bin_url)) continue;
           const restored = await restoreArchive(old, row, repo, directory, stage, published);
           if (restored) row.releases.push(restored);
