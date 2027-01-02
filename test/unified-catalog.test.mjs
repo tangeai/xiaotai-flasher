@@ -34,7 +34,6 @@ async function fixture(t) {
     routes.set(url, () => new Response(bytes));
   }
   routes.set(releaseList('xiaotai'), () => Response.json(releases));
-  routes.set(releaseList('xiaotai-esp32'), () => Response.json([]));
   routes.set(releaseList('xiaotai-lierda'), () => Response.json([]));
   t.mock.method(globalThis, 'fetch', async (url) => {
     assert.ok(routes.has(String(url)), 'unexpected request: ' + url);
@@ -60,6 +59,27 @@ test('one catalog publishes all board families, preserving the old BIN paths and
   assert.equal(withTesting.releases.length, 2);
   assert.deepEqual(withTesting.releases.filter((release) => release.recommended), bk.releases);
   assert.match(withTesting.releases.find((release) => !release.recommended).version, /测试版/);
+});
+
+test('ESP32 generation uses xiaotai board definitions and rejects assets from other repositories', async t => {
+  const { output, routes, readCatalog } = await fixture(t);
+  const board = { id: 'waveshare-esp32-p4-wifi6-touch-lcd-3-5', model: 'P4', target: 'esp32p4' };
+  const content = Buffer.from(JSON.stringify(board)).toString('base64');
+  routes.set(api + 'xiaotai/git/blobs/board', () => Response.json({ encoding: 'base64', content }));
+  const name = 'v1_' + board.id + '_merged.bin';
+  const bytes = Buffer.from('P4 firmware');
+  const url = 'https://github.com/tangeai/xiaotai/releases/download/v1/' + name;
+  const asset = { name, size: bytes.length, state: 'uploaded', digest: 'sha256:' + hash(bytes), browser_download_url: url };
+  routes.set(releaseList('xiaotai'), () => Response.json([{ tag_name: 'v1', assets: [asset] }]));
+  routes.set(url, () => new Response(bytes));
+  assert.equal((await generateCatalog(output)).failed, false);
+  const [p4] = (await readCatalog()).boards;
+  assert.equal(p4.slug, 'waveshare-p4-3.5');
+  assert.equal(p4.releases[0].source_url, url);
+  assert.equal(p4.releases[0].version, 'v1 · xiaotai');
+  asset.browser_download_url = url.replace('/xiaotai/', '/xiaotai-esp32/');
+  assert.equal((await generateCatalog(output)).failed, true);
+  assert.deepEqual((await readCatalog()).boards[0], p4);
 });
 
 test('sync migrates a custom platform name once and shares it with newly discovered boards', async t => {
@@ -128,8 +148,8 @@ test('sync retains deployed curated BINs and display metadata without restoring 
     { ...pinned, version: 'wrong hash', sha256: 'c'.repeat(64) },
     { ...pinned, version: 'wrong URL', bin_url: './firmware/other.bin' },
   );
-  const offline = structuredClone(curatedCatalog.boards.find(board => board.slug === 'sibo-esp32c3'));
-  offline.releases[0].status = 'offline';
+  const offline = structuredClone(curatedCatalog.boards.find(board => board.slug === 'lckfb-esp32s3'));
+  offline.releases = [{ ...offline.releases[0], status: 'offline' }];
   const withdrawn = { ...curated, slug: 'previously-generated', releases: [pinned] };
   await writeFile(join(output, 'boards.json'), JSON.stringify({ boards: [...boards, curated, offline, withdrawn] }));
 
@@ -150,7 +170,7 @@ test('sync retains deployed curated BINs and display metadata without restoring 
 
 test('an upstream outage cannot publish a placeholder catalog or reorder the previous catalog', async (t) => {
   const { output, routes, readCatalog } = await fixture(t);
-  for (const repo of ['xiaotai', 'xiaotai-esp32', 'xiaotai-lierda']) {
+  for (const repo of ['xiaotai', 'xiaotai-lierda']) {
     routes.set(releaseList(repo), () => new Response(null, { status: 403 }));
   }
   assert.deepEqual(await generateCatalog(output), { boards: [], failed: true });

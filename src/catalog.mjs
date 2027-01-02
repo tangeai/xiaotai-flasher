@@ -4,7 +4,7 @@ import { lierdaBoardForLink, lierdaPackageSizeLimit, lierdaReleaseFilename } fro
 
 const versionDigest = /^[a-f0-9]{64}$/i;
 const boardSlug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const displayBoardSlug = slug => boardSlug.test(slug) || ['waveshare-p4-3.5', 'waveshare-p4-4.3'].includes(slug);
+export const displayBoardSlug = slug => boardSlug.test(slug) || ['waveshare-p4-3.5', 'waveshare-p4-4.3'].includes(slug);
 const releaseStates = new Set(['draft', 'published', 'offline']);
 const packageName = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,249}\.binpkg$/i;
 const numericVersion = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
@@ -14,6 +14,8 @@ export function canonicalBoardSlug(slug) {
 }
 
 const previousSlugs = new Map([
+  ['lckfb-szpi-esp32s3', 'lckfb-esp32s3'],
+  ['waveshare-esp32-p4-wifi6-touch-lcd-3-5', 'waveshare-p4-3.5'],
   ['m5stack-cores3-lite', 'm5stack-esp32s3-cores3-lite'],
   ['waveshare-esp32p4-touch-lcd-43c-v10', 'waveshare-p4-4.3'],
   ['waveshare-p4-rev3', 'waveshare-p4-3.5'],

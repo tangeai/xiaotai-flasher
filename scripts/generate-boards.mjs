@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { link, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { Readable, Transform, Writable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
-import { canonicalBoardSlug } from '../src/catalog.mjs';
+import { boardLinkSlug, displayBoardSlug } from '../src/catalog.mjs';
 import { lierdaBoardForLink } from '../src/lierda-boards.mjs';
 import { chips } from '../src/chips.mjs';
 import { collectLierdaBoards } from './import-lierda.mjs';
@@ -17,24 +17,20 @@ import { checkFirmwareCatalog } from './check-firmware-catalog.mjs';
 import curatedCatalog from '../boards.json' with { type: 'json' };
 
 const apiRoot = 'https://api.github.com/repos/';
-const espRepo = 'tangeai/xiaotai-esp32';
-const archiveRepo = 'tangeai/xiaotai';
+export const mainRepo = 'tangeai/xiaotai';
 const maxImageSize = 128 * 1024 * 1024;
 const downloadIdleMs = 180000;
 const requestAttempts = 3;
-const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const digestPattern = /^[0-9a-f]{64}$/i;
 
-const productSlugs = {
-  'xiaotai-szpi-s3': 'lckfb-esp32s3',
-  'xiaotai-cores3-lite': 'm5stack-cores3-lite',
-};
-const legacySlugs = {
-  'esp32-s3': 'lckfb-esp32s3',
-  'esp32-p4': 'waveshare-p4-rev3',
-  'm5stack-cores3-lite': 'm5stack-cores3-lite',
-  'mz28-ai': 'mz28-ai-ppd-v12',
-};
+export function fromMainRepo(release) {
+  const label = release.version?.split(' · ')[1];
+  if (label && !/^xiaotai(?:（.*）)?$/.test(label)) return false;
+  if (release.source_url && !release.source_url.startsWith('./firmware/')) {
+    return release.source_url.startsWith(`https://github.com/${mainRepo}/releases/download/`);
+  }
+  return Boolean(label);
+}
 
 async function request(
   url,
@@ -113,7 +109,7 @@ function normalizeChip(target) {
   return chips.includes(chip) ? chip : null;
 }
 
-function assetDetails(release, filename, expected = {}) {
+function assetDetails(release, filename) {
   const asset = release.assets.find(
     (candidate) =>
       candidate.name === filename && candidate.state === 'uploaded',
@@ -123,30 +119,20 @@ function assetDetails(release, filename, expected = {}) {
   const digest = asset.digest?.startsWith('sha256:')
     ? asset.digest.slice(7).toLowerCase()
     : '';
-  const checksum = expected.sha256?.toLowerCase() || digest;
-  if (
-    !digestPattern.test(checksum) ||
-    (digest && digest !== checksum) ||
-    (expected.bytes !== undefined && asset.size !== expected.bytes)
-  ) {
-    throw new Error(
-      `${release.tag_name} 的 ${filename} 缺少 SHA‑256 或清单与 Release 附件不一致`,
-    );
+  if (!digestPattern.test(digest)) {
+    throw new Error(`${release.tag_name} 的 ${filename} 缺少 SHA‑256`);
   }
-  const url = new URL(asset.browser_download_url);
-  if (
-    url.origin !== 'https://github.com' ||
-    !url.pathname.startsWith('/tangeai/')
-  ) {
+  const url = asset.browser_download_url;
+  if (url !== `https://github.com/${mainRepo}/releases/download/${encodeURIComponent(release.tag_name)}/${filename}`) {
     throw new Error(`Release 附件链接不符合预期：${filename}`);
   }
-  return { filename, url: url.href, sha256: checksum, bytes: asset.size };
+  return { filename, url, sha256: digest, bytes: asset.size };
 }
 
-function releaseEntry(repository, release, board, image) {
+function releaseEntry(release, board, image) {
   if (
     typeof board.slug !== 'string' ||
-    !slugPattern.test(board.slug) ||
+    !displayBoardSlug(board.slug) ||
     !board.chip ||
     typeof board.model !== 'string' ||
     !board.model.trim()
@@ -167,86 +153,15 @@ function releaseEntry(repository, release, board, image) {
     version:
       release.tag_name +
       ' · ' +
-      repository.split('/')[1] +
+      mainRepo.split('/')[1] +
       (release.prerelease ? '（测试版）' : ''),
   };
-}
-
-function atZero(offset) {
-  return /^(?:0x)?0+$/i.test(String(offset));
-}
-
-async function espEntries(release) {
-  const manifestAsset = assetDetails(release, 'release-manifest.json');
-  const bytes = await transferAsset(
-    manifestAsset,
-    `${release.tag_name}/${manifestAsset.filename}`,
-  );
-  const manifest = JSON.parse(bytes.toString('utf8'));
-  if (manifest.tag !== release.tag_name)
-    throw new Error(`${release.tag_name} 发布清单 tag 不一致`);
-
-  if (Array.isArray(manifest.products)) {
-    const entries = [];
-    for (const product of manifest.products) {
-      const full = product.files?.full;
-      const chip = normalizeChip(product.target);
-      if (!chip || !full?.name || /-idf[0-9]/i.test(full.name)) continue;
-      if (!atZero(full.offset) || !/-full-[0-9]+MB\.bin$/i.test(full.name)) {
-        throw new Error(
-          `${release.tag_name} 包含无法确认写入地址的完整镜像：${full.name}`,
-        );
-      }
-      entries.push(
-        releaseEntry(
-          espRepo,
-          release,
-          {
-            slug:
-              productSlugs[product.name] ??
-              product.name.replace(/^xiaotai-/, ''),
-            model: product.model,
-            chip,
-          },
-          assetDetails(release, full.name, full),
-        ),
-      );
-    }
-    return entries;
-  }
-
-  const { artifact, board, build, image, project } = manifest;
-  if (
-    !artifact?.filename ||
-    !atZero(artifact.write_offset) ||
-    !/-full-[0-9]+MB\.bin$/i.test(artifact.filename)
-  ) {
-    throw new Error(
-      `${release.tag_name} 的旧版发布清单缺少起始地址为 0x0 的完整 BIN`,
-    );
-  }
-  const chip = normalizeChip(image?.chip ?? build?.target);
-  if (!chip) return [];
-  const prefix = release.tag_name.split('-app-v')[0];
-  const slug = legacySlugs[prefix] ?? project?.replace(/-xiaotai$/, '');
-  return [
-    releaseEntry(
-      espRepo,
-      release,
-      {
-        slug,
-        model: board,
-        chip,
-      },
-      assetDetails(release, artifact.filename, artifact),
-    ),
-  ];
 }
 
 async function archiveEntries(release, blobCache) {
   const tag = encodeURIComponent(release.tag_name);
   const { data: tree } = await api(
-    `${archiveRepo}/git/trees/${tag}?recursive=1`,
+    `${mainRepo}/git/trees/${tag}?recursive=1`,
   );
   if (tree.truncated)
     throw new Error(`${release.tag_name} 的仓库目录列表不完整`);
@@ -257,7 +172,7 @@ async function archiveEntries(release, blobCache) {
   const boards = await Promise.all(
     paths.map(async ({ path, sha }) => {
       if (!blobCache.has(sha))
-        blobCache.set(sha, api(`${archiveRepo}/git/blobs/${sha}`));
+        blobCache.set(sha, api(`${mainRepo}/git/blobs/${sha}`));
       const { data: blob } = await blobCache.get(sha);
       if (blob.encoding !== 'base64' || typeof blob.content !== 'string') {
         throw new Error(`${release.tag_name} 的板卡定义无法读取：${path}`);
@@ -279,10 +194,9 @@ async function archiveEntries(release, blobCache) {
       const imageType = bk ? 'all-app' : 'merged';
       const filename = `${release.tag_name}_${board.id}${suffix}_${imageType}.bin`;
       if (!release.assets.some((asset) => asset.name === filename)) continue;
-      const slug = canonicalBoardSlug(variant.default ? board.id : `${board.id}-${variant.name}`);
+      const slug = boardLinkSlug(variant.default ? board.id : `${board.id}-${variant.name}`);
       entries.push(
         releaseEntry(
-          archiveRepo,
           release,
           {
             slug,
@@ -332,6 +246,7 @@ function assemble(entries) {
     board.releases.push({
       version: entry.version,
       bin_url: `./firmware/${filename}`,
+      ...(entry.chip.startsWith('ESP32') ? { source_url: entry.image.url } : {}),
       sha256,
       status: 'published',
       prerelease: entry.prerelease,
@@ -373,7 +288,6 @@ async function downloadAsset(asset, temporary) {
     error.name = 'TimeoutError';
     controller.abort(error);
   }, downloadIdleMs);
-  const chunks = [];
   const hash = createHash('sha256');
   const verify = new Transform({
     transform(chunk, _encoding, done) {
@@ -390,14 +304,7 @@ async function downloadAsset(asset, temporary) {
     if (!response.body) throw new Error('下载没有响应内容');
     if (response.url) host = new URL(response.url).hostname;
     idle.refresh();
-    const output = temporary
-      ? createWriteStream(temporary, { flags: 'wx' })
-      : new Writable({
-          write(chunk, _encoding, done) {
-            chunks.push(chunk);
-            done();
-          },
-        });
+    const output = createWriteStream(temporary, { flags: 'wx' });
     await pipeline(Readable.fromWeb(response.body), verify, output, {
       signal: controller.signal,
     });
@@ -415,7 +322,6 @@ async function downloadAsset(asset, temporary) {
   if (hash.digest('hex') !== asset.sha256) {
     throw new Error('下载内容 SHA‑256 校验失败');
   }
-  if (!temporary) return Buffer.concat(chunks, bytes);
 }
 
 async function transferAsset(asset, label, temporary) {
@@ -474,6 +380,7 @@ function preservePublishedBins(generated, previousBoards) {
     for (const old of previous.releases) {
       if (!old || !digestPattern.test(old.sha256) || typeof old.bin_url !== 'string' ||
           typeof old.version !== 'string' || !old.version || old.version.trim() !== old.version) continue;
+      if (previous.chip?.startsWith('ESP32') && !fromMainRepo(old)) continue;
       const fresh = releases.find(release => sameBin(release, old));
       const pinned = curated?.releases.find(release => sameBin(release, old));
       if (fresh) {
@@ -507,17 +414,12 @@ function preservePublishedBins(generated, previousBoards) {
 }
 
 async function collectBinBoards(firmware, temporary, includePrerelease, previousBoards) {
-  const [espReleases, archiveReleases] = await Promise.all([
-    listReleases(espRepo, includePrerelease),
-    listReleases(archiveRepo, includePrerelease),
-  ]);
-  const esp = [];
-  for (const release of espReleases) esp.push(...(await espEntries(release)));
+  const archiveReleases = await listReleases(mainRepo, includePrerelease);
   const archived = [];
   const blobCache = new Map();
   for (const release of archiveReleases)
     archived.push(...await archiveEntries(release, blobCache));
-  const { catalog, images } = assemble([...esp, ...archived]);
+  const { catalog, images } = assemble(archived);
   console.log(`正在校验 ${images.length} 个完整 BIN…`);
   for (let start = 0; start < images.length; start += 3) {
     const batch = images.slice(start, start + 3).map((image) =>
@@ -600,7 +502,10 @@ export async function generateCatalog(output, includePrerelease = false) {
       collectLierdaBoards(firmware, { includePrerelease, previousBoards }),
     ]);
     const isLierda = ({ slug }) => Boolean(lierdaBoardForLink(slug));
-    const binBoards = bin.status === 'fulfilled' ? bin.value : previousBoards.filter(board => !isLierda(board));
+    const binBoards = bin.status === 'fulfilled' ? bin.value : previousBoards
+      .filter(board => !isLierda(board))
+      .map(board => board.chip?.startsWith('ESP32')
+        ? { ...board, releases: board.releases.filter(fromMainRepo) } : board);
     const lierdaBoards = lierda.status === 'fulfilled' ? lierda.value.boards : previousBoards.filter(isLierda);
     if (bin.status === 'rejected') console.error('[ERROR] ESP32 / BK7258:', errorDetail(bin.reason));
     if (lierda.status === 'rejected') console.error('[ERROR] 利尔达:', errorDetail(lierda.reason));
